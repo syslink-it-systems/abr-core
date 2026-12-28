@@ -8,7 +8,6 @@ import ipaddress
 import json
 import logging
 import re
-import socket
 import threading
 import time
 import uuid
@@ -20,6 +19,8 @@ from typing import Any, Dict, List, Tuple
 import requests
 
 from ...core.credential_encryption import StoredCredentialUnreadable, is_encrypted, unreadable_credential_message
+from ...core import lan_route
+from ...core.lan_route import LanRoute, create_connection
 from ...core.mongo_db_wrapper import HYPERVISORS, JOBS, catalog_records, update_hypervisor_fields
 from ...core.server_defaults import env_int
 from ...core.share_accounts import hosts_account, missing_hosts_account
@@ -191,9 +192,11 @@ def _bundle_script_block(folder: str, name: str) -> str:
     return f"([ScriptBlock]::Create([IO.File]::ReadAllText({_ps_quote(path)})))"
 
 
-def _port_is_open(host: str, port: int, timeout: float = PROBE_TIMEOUT_SECONDS) -> bool:
+def _port_is_open(
+    host: str, port: int, timeout: float = PROBE_TIMEOUT_SECONDS, route: LanRoute | None = None
+) -> bool:
     try:
-        with socket.create_connection((host, port), timeout=timeout):
+        with create_connection((host, port), timeout, route):
             return True
     except OSError:
         return False
@@ -375,6 +378,7 @@ def node_options(metadata: dict[str, Any]) -> dict[str, Any]:
         "verify_ssl": bool(metadata.get("verify_ssl", False)),
         "protocol": protocol,
         "kerberos_names": dict(metadata.get("kerberos") or {}),
+        **lan_route.node_options(metadata),
     }
 
 
@@ -441,11 +445,13 @@ class HyperVNode(Hypervisor):
         protocol: str | None = None,
         on_protocol_detected: Callable[[str], None] | None = None,
         kerberos_names: Dict[str, Any] | None = None,
+        route: LanRoute | None = None,
     ) -> None:
         self.host = str(host or "").strip()
         self.user = str(user or "")
         self.password = str(password or "")
         self.port = int(port) if port else None
+        self.route = route
         self.verify_ssl = bool(verify_ssl)
         self.protocol = winrm_protocol(protocol)
         self._on_protocol_detected = on_protocol_detected
@@ -768,6 +774,7 @@ class HyperVNode(Hypervisor):
             cert_validation=self.verify_ssl,
             operation_timeout=OPERATION_TIMEOUT_SECONDS,
             read_timeout=READ_TIMEOUT_SECONDS,
+            proxy=self.route.proxy_url() if self.route else None,
             **sign_in,
         )
 
@@ -782,6 +789,9 @@ class HyperVNode(Hypervisor):
         return client, "NTLM"
 
     def _sign_in_with_kerberos(self, host: str, port: int, protocol: str) -> Any:
+        # The domain controllers behind a device are out of reach for this server's Kerberos
+        if self.route is not None:
+            return None
         principal = kerberos.principal_of(self.user, self.kerberos_names)
         names = kerberos.host_names(host, self.kerberos_names) if principal else []
         if not names or not kerberos.is_worth_trying(principal, host) or not kerberos.available():
@@ -819,7 +829,7 @@ class HyperVNode(Hypervisor):
         candidates = self._candidates()
         configured = self.protocol
         ports = [port for port, _ in candidates]
-        reachable = [(port, protocol) for port, protocol in candidates if _port_is_open(host, port)]
+        reachable = [(port, protocol) for port, protocol in candidates if _port_is_open(host, port, route=self.route)]
         if not reachable:
             logger.warning(
                 "Hyper-V host %s does not answer WinRM on port(s) %s",

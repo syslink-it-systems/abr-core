@@ -11,13 +11,14 @@ from typing import Any
 
 import json
 
-from fastapi import APIRouter, Body, Header, Request
+from fastapi import APIRouter, Body, Header, Request, WebSocket
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 from pydantic import Field
 
-from python.srv.services import agent_trust
+from python.srv.services import agent_trust, agent_tunnel
+from python.srv.services import agent_network
 from python.srv.services import agents as agent_service
 from python.srv.services import tls_certificate_service
 from python.srv.services.api_errors import api_error
@@ -68,6 +69,14 @@ class AgentDTO(_LenientModel):
         default=None,
         description="Whether the agent goes on when this server's certificate changes. False for an agent before 1.4.0, "
         "which then has to be installed again",
+    )
+    connected: bool | None = Field(
+        default=None,
+        description="Whether the server reaches the network of this machine through it right now: its shares can be "
+        "listed and used for a repository. Needs agent 1.5.0",
+    )
+    reaches_network: bool | None = Field(
+        default=None, description="Whether the agent is new enough (1.5.0) for the server to reach its network through it"
     )
 
 
@@ -197,6 +206,22 @@ class AgentOrderFinishRequest(_LenientModel):
     removed: DocInt = Field(default=None, description="Files and folders of the base that are gone")
     archive_bytes: DocInt = Field(default=None, description="The size of the archive sent in parts")
     archive_sha256: DocStr = Field(default=None, description="The SHA-256 of the archive sent in parts, in hex")
+    stored_bytes: DocInt = Field(
+        default=None,
+        description="The size of the archive the agent wrote to the order's storage itself; the parts are then its list "
+        "of contents, and archive_bytes and archive_sha256 are the list's",
+    )
+    storage_problem: DocStr = Field(default=None, description="Why the agent sent the archive although the order names storage")
+
+
+class AgentOrderProgressRequest(_LenientModel):
+    agent_id: DocStr = None
+    agent_key: DocStr = None
+    written_bytes: DocInt = Field(default=None, description="What the agent has written to the order's storage so far")
+
+
+class AgentOrderProgressResult(_LenientModel):
+    written_bytes: DocInt = None
 
 
 class AgentPartResult(_LenientModel):
@@ -328,8 +353,44 @@ def download_configured_installer(
     )
 
 
+class NetworkFolderRequest(_LenientModel):
+    path: DocStr = Field(
+        default=None,
+        description="Where to look: empty for the file servers in the machine's network, \\\\server for its shares, "
+        "\\\\server\\share or a folder in it for the folders there",
+    )
+    username: DocStr = Field(default=None, description="The account to open the file server with: user, DOMAIN\\user or user@domain")
+    password: DocStr = None
+
+
+class NetworkEntryDTO(_LenientModel):
+    name: DocStr = None
+    kind: DocStr = Field(default=None, description="server, share or folder")
+    path: DocStr = Field(default=None, description="The entry's own path, to look into it or to use it for a repository")
+    address: DocStr = Field(default=None, description="server: its IP address")
+    comment: DocStr = Field(default=None, description="share: the remark the file server gives it")
+
+
+class NetworkFolderDTO(_LenientModel):
+    path: DocStr = None
+    entries: list[NetworkEntryDTO] | None = None
+
+
+def browse_network(agent_id: str, payload: NetworkFolderRequest = Body(default_factory=NetworkFolderRequest)) -> NetworkFolderDTO:
+    """What a machine sees in its own network: file servers, their shares, and the folders in these. For choosing where
+    an SMB repository goes that the server reaches through that machine (agent_id of the repository)."""
+    return agent_network.browse(agent_id, payload.path, username=payload.username, password=payload.password)
+
+
+def create_network_folder(agent_id: str, payload: NetworkFolderRequest = Body(...)) -> NetworkFolderDTO:
+    """Makes a folder in a share of a machine's network."""
+    return agent_network.make_folder(agent_id, payload.path, username=payload.username, password=payload.password)
+
+
 register(router, [
     ("", list_agents, ["GET"], "inventory.view"),
+    ("/{agent_id}/network", browse_network, ["POST"], "repository.create"),
+    ("/{agent_id}/network/folders", create_network_folder, ["POST"], "repository.create"),
     ("/installer", download_installer, ["GET"], "inventory.view", {200: {"content": {"application/x-msi": {}}}}),
     (
         "/installer",
@@ -381,6 +442,18 @@ def agent_server_proof(payload: ServerProofRequest = Body(...)) -> dict[str, Any
     agent's nonce and the certificate's SHA-256 with the key of its agent identity. Needs no session, and the agent
     sends no secret to get it."""
     return agent_trust.prove(payload.nonce)
+
+
+@agent_router.websocket("/channel")
+async def agent_channel(websocket: WebSocket) -> None:
+    """The agent's channel, over which this server asks it for things in its network (agent_tunnel)."""
+    await agent_tunnel.serve_channel(websocket)
+
+
+@agent_router.websocket("/tunnel")
+async def agent_tunnel_connection(websocket: WebSocket) -> None:
+    """A connection the agent made in its network because this server asked for it."""
+    await agent_tunnel.serve_tunnel(websocket)
 
 
 # A part's body: one line of JSON with agent_id, agent_key and index, then the part's bytes. The key travels in the
@@ -437,6 +510,14 @@ def agent_order_base(order_id: str, payload: AgentOrderBaseRequest = Body(...)) 
     except (TypeError, ValueError) as exc:
         raise api_error(400, "invalid_offset", "offset is a number of bytes, from 0.") from exc
     return Response(file_backup_orders.read_base(record["id"], order_id, offset), media_type="application/octet-stream")
+
+
+@agent_router.post("/orders/{order_id}/progress", response_model=AgentOrderProgressResult)
+def agent_order_progress(order_id: str, payload: AgentOrderProgressRequest = Body(...)) -> dict[str, Any]:
+    """The agent, which writes an order's archive to a share itself, says how far it is; a refusal ends its work."""
+    record = agent_service.authenticate(payload.agent_id, payload.agent_key)
+    agent_service.touch(record)
+    return file_backup_orders.note_progress(record["id"], order_id, payload.written_bytes)
 
 
 @agent_router.post("/orders/{order_id}/finish", response_model=AgentOrderFinishResult, response_model_exclude_unset=True)

@@ -97,6 +97,7 @@ from .core.server_defaults import env_int
 from .core.task_pool import TaskProcessPool
 from .services import (
     agent_trust,
+    agent_tunnel,
     auth_service,
     backup_catalog,
     clock_guard,
@@ -402,6 +403,8 @@ async def lifespan(_: FastAPI):
             logger.exception("Could not check the Initial Repo; continuing startup.")
 
         repository_shares.restore_shares_in_background()
+        agent_tunnel.start(asyncio.get_running_loop())
+        agent_tunnel.on_connect(repository_mounts.mount_through)
         repository_mounts.mount_in_background()
         session_lock.start_lock_pass()
 
@@ -494,6 +497,7 @@ async def lifespan(_: FastAPI):
             logger.debug("Stopping task pool...")
             TASK_POOL.stop(wait=True)
             TASK_POOL = None
+        await agent_tunnel.stop()
         logger.debug("Closing database connection...")
         close_database()
         logger.info("Shutdown complete.")
@@ -716,6 +720,10 @@ if __name__ == "__main__":
         ssl_certfile=str(cert_path),
         ssl_keyfile=str(key_path),
         ssl_ciphers=resolve_tls_ciphers(),
+        # An agent that waits for a slow NAS answers no ping for a while; what matters of its connections, agent_tunnel
+        # and those who use them watch themselves. What goes through them is encrypted or compressed already.
+        ws_ping_interval=None,
+        ws_per_message_deflate=False,
     )
     config.load()
     TLS_RUNTIME = TlsRuntime(cert_path=cert_path, key_path=key_path, ssl_context=config.ssl)

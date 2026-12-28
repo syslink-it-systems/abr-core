@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping
 from urllib.parse import quote
 
+from ...core.lan_route import LanRoute, route_of
 from ..hypervisor import Hypervisor, ProgressCallback
 from .pve_api import DEFAULT_PORT, PveApi, PveApiError, PvePermissionError
 from .ssh import DEFAULT_PORT as SSH_PORT
@@ -97,6 +98,7 @@ def _quick_cluster(record: Mapping[str, Any]) -> "PveNode":
             token_secret=access.token_secret,
             trusted_certificates=access.certificates,
             read_timeout=ROOM_READ_TIMEOUT_SECONDS,
+            route=access.route,
         ),
     )
 
@@ -402,6 +404,7 @@ class PveAccess:
     nodes: list[dict[str, Any]] = field(default_factory=list)
     storage: str = "abr"
     cluster_name: str = ""
+    route: LanRoute | None = None
 
     @property
     def api_addresses(self) -> list[str]:
@@ -437,6 +440,7 @@ def access_from_record(record: Mapping[str, Any]) -> PveAccess:
         nodes=[dict(item) for item in pve.get("nodes") or [] if isinstance(item, dict)],
         storage=str(pve.get("storage") or "abr"),
         cluster_name=str(metadata.get("cluster_name") or ""),
+        route=route_of(metadata),
     )
     if not access.host or not access.token_id or not access.token_secret or not access.ssh_key:
         raise PveError(
@@ -520,6 +524,7 @@ class PveNode(Hypervisor):
                 token_secret=self.access.token_secret,
                 trusted_certificates=self.access.certificates,
                 token_source=self._current_token if self._reload is not None else None,
+                route=self.access.route,
             )
 
     def _current_token(self) -> tuple[str, str] | None:
@@ -558,6 +563,7 @@ class PveNode(Hypervisor):
                     port=self.access.ssh_port,
                     private_key=self.access.ssh_key,
                     host_keys=[str(key) for key in entry.get("host_keys") or []],
+                    route=self.access.route,
                 )
                 self._shells[name] = shell
         return shell

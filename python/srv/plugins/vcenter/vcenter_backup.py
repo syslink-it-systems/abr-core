@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 from pyVmomi import vim
 
+from ...core import lan_route
 from ...core.disk_sizes import capacity_bytes, capacity_text, same_capacity
 from ...core.subprocess_util import DataPathStalled, ProcessCancelled, describe_process_end, run_capped
 from ...core.mongo_db_wrapper import BACKUPS, HYPERVISORS, JOBS, REPOSITORIES, RESOURCES_BY_HV, catalog_records
@@ -33,10 +34,9 @@ from .disk_transport import (
     describe_access,
     describe_tool_environment,
     is_connection_failure,
-    parameters_library,
     tool_api_args,
     tool_environment,
-    transport_problem,
+    session_problem,
 )
 from ...core.storage_tool import (
     condense_disk_tool_message,
@@ -1330,13 +1330,14 @@ def _vm_changes_during_backup(
     vm_name: str,
     vm_moref: str,
     since: Any,
+    **through: lan_route.LanRoute,
 ) -> tuple[list[tuple[str, str, Any]], str]:
     if since is None:
         return [], "in vCenter"
     from .vcenter import VCenterNode
 
     try:
-        with VCenterNode(host, username, password, port=port, verify_ssl=verify_ssl) as node:
+        with VCenterNode(host, username, password, port=port, verify_ssl=verify_ssl, **through) as node:
             place = f"on ESXi host {host}" if node.get_service_type() == "HostAgent" else "in vCenter"
             return node.vm_changes_since(vm_name, vm_moref or None, since), place
     except Exception:
@@ -1877,6 +1878,7 @@ def run_vcenter_backup(
     if not host or not username or not password:
         raise VCenterBackupError("Saved vCenter registration is missing host or credentials")
     over_ssh = esxi_ssh.node_options(metadata)
+    through = lan_route.node_options(metadata)
 
     repository = _resolve_repository(task)
     repository_type = str(repository.get("type") or "").strip().lower() if isinstance(repository, dict) else ""
@@ -1889,7 +1891,7 @@ def run_vcenter_backup(
     vsphere_transport = str(parameters.get("vsphere_transport") or VDDK)
     # Every abr-vmdk-tool that reads a disk gets exactly one of ABR_VMDK_TOOL_VDDK_LIB and ABR_VMDK_TOOL_VDDK_DIR
     # (or neither over SOAP), as the session recorded them when it was created.
-    tool_env = tool_environment(parameters)
+    tool_env = lan_route.tool_environment(tool_environment(parameters), lan_route.route_of(metadata))
     tool_timeout_seconds = _resolve_tool_timeout_seconds(parameters)
     # Live "transferred" probe for the per-disk progress reporter. Only a local
     # repository has a directory whose size IS what has landed so far; an S3
@@ -1959,7 +1961,7 @@ def run_vcenter_backup(
     if not query_changed_areas_only and not tool_path.exists():
         raise VCenterBackupError(f"Backup tool not found: {tool_path}")
     if not query_changed_areas_only:
-        transport_issue = transport_problem(vsphere_transport, tool_path, library=parameters_library(parameters))
+        transport_issue = session_problem(hypervisor, parameters, tool_path)
         if transport_issue:
             raise VCenterBackupError(transport_issue)
         logger.info(
@@ -2021,7 +2023,7 @@ def run_vcenter_backup(
         # session timeout on a large VM, which is what left snapshot removal
         # below failing with "The session is not authenticated". Keep it warm
         # for as long as we hold the node.
-        with VCenterNode(host, username, password, port=port, verify_ssl=verify_ssl, **over_ssh) as node, node.session_keepalive():
+        with VCenterNode(host, username, password, port=port, verify_ssl=verify_ssl, **over_ssh, **through) as node, node.session_keepalive():
             node.stop_check = stop_check_for(task_id)
             service_type = node.get_service_type()
             is_virtual_center = service_type == "VirtualCenter"
@@ -3652,7 +3654,7 @@ def run_vcenter_backup(
         if refusal is not None:
             raise refusal from exc
         changes, place = _vm_changes_during_backup(
-            host, username, password, port, verify_ssl, vm_name, watch_moref, watch_since
+            host, username, password, port, verify_ssl, vm_name, watch_moref, watch_since, **through
         )
         if changes:
             raise VCenterBackupError(_vm_changes_message(vm_name, changes, exc, place)) from exc
@@ -3670,7 +3672,7 @@ def run_vcenter_backup(
                     )
                 except TaskStopRequested:
                     pass
-                with VCenterNode(host, username, password, port=port, verify_ssl=verify_ssl, **over_ssh) as node:
+                with VCenterNode(host, username, password, port=port, verify_ssl=verify_ssl, **over_ssh, **through) as node:
                     node.use_vm(vm_name, **{**vm_identity, "moref": session_moref})
                     if snapshot_unfinished:
                         node.wait_for_snapshot_creation(vm_name)
@@ -3703,7 +3705,7 @@ def run_vcenter_backup(
                     pass
         if access_lock_moref:
             try:
-                with VCenterNode(host, username, password, port=port, verify_ssl=verify_ssl) as node:
+                with VCenterNode(host, username, password, port=port, verify_ssl=verify_ssl, **through) as node:
                     _release_access_lock(node, task, progress_callback, vm_name, access_lock_moref, _endpoint_name(service_type))
             except Exception as exc:
                 _access_lock_not_released(task, progress_callback, vm_name, access_lock_moref, exc, _endpoint_name(service_type))

@@ -40,7 +40,7 @@ FORBIDDEN_IN_OPTIONS = frozenset(",=")
 FORBIDDEN_IN_NAMES = frozenset('/\\:*?"<>|')
 MAX_PASSWORD_LENGTH = 256
 MOUNT_FIELDS = ("repository_id", "server", "share", "username", "password")
-OPTIONAL_MOUNT_FIELDS = ("subfolder", "domain", "trial", "smb_version")
+OPTIONAL_MOUNT_FIELDS = ("subfolder", "domain", "trial", "smb_version", "port")
 SMB3 = "3"
 SMB2 = "2"
 # SMB 3 is 3.0 or later, always encrypted. SMB 2 has no encryption, so it is signed; 2.0 is for servers without 2.1.
@@ -121,6 +121,8 @@ def _arguments(arguments: Mapping[str, Any], required: Sequence[str], optional: 
         )
     if "trial" in arguments and not isinstance(arguments["trial"], bool):
         raise BrokerError(INVALID_REQUEST, "trial must be true or false")
+    if "port" in arguments and not (type(arguments["port"]) is int and 0 < arguments["port"] < 65536):
+        raise BrokerError(INVALID_REQUEST, "port must be a number from 1 to 65535")
     return dict(arguments)
 
 
@@ -220,7 +222,9 @@ def _remove_point(point: Path) -> None:
         print(f"mounts_broker: {point} was not removed: {exc.strerror or exc}", file=sys.stderr, flush=True)
 
 
-def _options(system: System, username: str, domain: str, protocol: Sequence[str]) -> str:
+def _options(
+    system: System, username: str, domain: str, protocol: Sequence[str], port: int | None = None
+) -> str:
     uid, gid = _service_ids(system)
     options = [
         *protocol,
@@ -237,6 +241,8 @@ def _options(system: System, username: str, domain: str, protocol: Sequence[str]
     ]
     if domain:
         options.append(f"domain={domain}")
+    if port is not None:
+        options.append(f"port={port}")
     return ",".join(options)
 
 
@@ -321,10 +327,10 @@ def _mount_cifs(
 
 
 def _mount_protocol(
-    system: System, source: str, point: Path, username: str, domain: str, password: str, smb_version: str
+    system: System, source: str, point: Path, username: str, domain: str, password: str, smb_version: str, port: int | None
 ) -> None:
     for protocol in PROTOCOL_OPTIONS[smb_version]:
-        done = _mount_cifs(system, source, point, _options(system, username, domain, protocol), password)
+        done = _mount_cifs(system, source, point, _options(system, username, domain, protocol, port), password)
         if done.returncode == 0:
             return
         if mount_error(done) != NOT_SUPPORTED:
@@ -355,7 +361,7 @@ def mount_share(system: System, arguments: Mapping[str, Any]) -> dict[str, Any]:
     _service_ids(system)
     _make_point(system, point)
     try:
-        _mount_protocol(system, source, point, username, domain, password, smb_version)
+        _mount_protocol(system, source, point, username, domain, password, smb_version, given.get("port"))
     except BrokerError:
         _remove_point(point)
         raise

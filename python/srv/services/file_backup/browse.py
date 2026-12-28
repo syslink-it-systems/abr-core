@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import logging
 import posixpath
 import tarfile
 import threading
 import time
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
@@ -42,7 +44,11 @@ from python.srv.flr.worker import (
 from python.srv.services.flr_worker import FlrWorkerError
 
 from . import chain
+from .job import ARCHIVE_SUFFIX
 from .points import FilePoint, archive_files
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -142,15 +148,29 @@ class ArchiveWorker:
             raise
         return worker
 
+    @staticmethod
+    def _contents(path: Path, tar: tarfile.TarFile) -> tuple[list[tarfile.TarInfo], list[str]]:
+        """The members of an archive and what it says is gone: from the list beside it, or else from its headers."""
+        listed = path.with_name(f"{path.name.removesuffix(ARCHIVE_SUFFIX)}{chain.CONTENTS_SUFFIX}")
+        if listed.is_file():
+            try:
+                members, removed, _incomplete = chain.read_contents(listed)
+                return members, removed
+            except (OSError, EOFError, ValueError, zlib.error) as exc:
+                logger.warning("%s cannot be read, so the archive itself is: %s", listed, exc)
+        members = tar.getmembers()
+        changes = next((info for info in members if info.name == chain.CHANGES_MEMBER), None)
+        if changes is None:
+            return members, []
+        return [info for info in members if info is not changes], chain.read_changes(tar, changes)[0]
+
     def _index(self, path: Path) -> None:
         """Lay an archive over what the ones before it hold: take out what it says is gone, then put in its own."""
         try:
             tar = self._stack.enter_context(
                 tarfile.open(path, mode="r:", encoding="utf-8", errors="surrogateescape")
             )
-            members = tar.getmembers()
-            changes = next((info for info in members if info.name == chain.CHANGES_MEMBER), None)
-            removed = chain.read_changes(tar, changes)[0] if changes is not None else []
+            members, removed = self._contents(path, tar)
         except (tarfile.TarError, OSError) as exc:
             raise FlrWorkerError("io_error", f"The archive {path.name} cannot be read: {exc}") from None
         # The deepest first: a folder goes when nothing is left in it
@@ -158,7 +178,7 @@ class ArchiveWorker:
             self._take_out(name)
         for info in members:
             parts = [part for part in info.name.split("/") if part not in ("", ".", "..")]
-            if not parts or info is changes or not (info.isdir() or info.isreg()):
+            if not parts or not (info.isdir() or info.isreg()):
                 continue
             volume = self.volumes_found.setdefault(parts[0], Node(parts[0], True))
             if len(parts) == 1:

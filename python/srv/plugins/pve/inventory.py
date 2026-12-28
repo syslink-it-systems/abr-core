@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Mapping
 
+from ...core.lan_route import route_of
 from ...core.mongo_db_wrapper import HYPERVISORS, catalog_records
 from .pve import PLATFORM, PveError, PveNode, access_from_record
 from .pve_api import PveApiError, PveAuthError, PveCertificateError, PvePermissionError, PveUnreachableError
@@ -107,11 +108,14 @@ def check_root_user(username: str) -> None:
 def assert_cluster_is_new(record: Mapping[str, Any], cluster: str | None, nodes: list[str]) -> None:
     """Refuses a cluster, or a single node, that another inventory has registered already."""
     record_id = str(record.get("id") or "")
+    route = route_of(_metadata(record))
     wanted_nodes = {name.lower() for name in nodes}
     for existing in catalog_records(HYPERVISORS):
         if str(existing.get("id") or "") == record_id or str(existing.get("kind") or existing.get("type")) != PLATFORM:
             continue
         metadata = _metadata(existing)
+        if route_of(metadata) != route:
+            continue  # another network, whose cluster may well have the same names
         existing_cluster = str(metadata.get("cluster_name") or "")
         pve = metadata.get("pve") if isinstance(metadata.get("pve"), dict) else {}
         existing_nodes = {
@@ -184,6 +188,7 @@ def register(record: Mapping[str, Any]) -> dict[str, Any]:
             previous=previous,
             check_new=lambda cluster, nodes: assert_cluster_is_new(record, cluster, nodes),
             package=package_path(),
+            route=route_of(metadata),
         )
     except PveAlreadyRegisteredError:
         raise
@@ -272,6 +277,7 @@ def refresh_access(record: dict[str, Any]) -> list[str]:
                 port=access.ssh_port,
                 private_key=access.ssh_key,
                 host_keys=[str(key) for key in node.get("host_keys") or []],
+                route=access.route,
             ) as shell:
                 pve = _metadata(record).get("pve") or {}
                 restricted = restrict_key(
@@ -328,6 +334,7 @@ def release(record: Mapping[str, Any]) -> list[str]:
                 port=access.ssh_port,
                 private_key=access.ssh_key,
                 host_keys=[str(key) for key in node.get("host_keys") or []],
+                route=access.route,
             ) as shell:
                 removed = tear_down(shell, inventory_id, access.storage)
         except (SshError, PveSetupError) as exc:

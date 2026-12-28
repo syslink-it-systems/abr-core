@@ -28,17 +28,21 @@ from pathlib import Path
 from typing import Any
 
 from python.srv.core.credential_encryption import token_digest
+from python.srv.core.lan_route import DEVICE
 from python.srv.core.mongo_db_wrapper import (
     AGENT_TOKENS,
     AGENTS,
     CATALOG_LOCK,
+    HYPERVISORS,
+    REPOSITORIES,
+    catalog_records,
     delete_agent,
     delete_agent_token,
     persist_agent,
     persist_agent_token,
 )
 from python.srv.core.storage_tool import APP_ROOT, REPO_ROOT
-from python.srv.services import agent_trust
+from python.srv.services import agent_trust, agent_tunnel
 from python.srv.services.api_errors import api_error
 
 INVENTORY_TYPE = "windows-agent"
@@ -312,6 +316,8 @@ def agent_view(record: dict[str, Any], *, now: datetime | None = None) -> dict[s
         "last_seen_at": record.get("last_seen_at"),
         "status": "online" if online else "offline",
         "follows_certificate": agent_trust.follows(record),
+        "connected": agent_tunnel.is_connected(record["id"]),
+        "reaches_network": agent_tunnel.supports_channel(record),
     }
 
 
@@ -330,12 +336,40 @@ def get_agent(agent_id: str) -> dict[str, Any]:
     return agent_view(record)
 
 
+def _reached_through(agent_id: str, catalog: Any) -> list[str]:
+    return sorted(
+        str(record.get("name"))
+        for record in catalog_records(catalog)
+        if (record.get("metadata") or {}).get(DEVICE) == agent_id
+    )
+
+
 def remove_agent(agent_id: str) -> dict[str, Any]:
     """Forgets an agent: its key stops working, and the machine must sign up again with a new token."""
     with CATALOG_LOCK:
         if agent_id not in AGENTS:
             raise api_error(404, "agent_not_found", f"Agent {agent_id} not found.", id=agent_id)
+        used_by = _reached_through(agent_id, REPOSITORIES)
+        if used_by:
+            raise api_error(
+                409,
+                "agent_in_use",
+                f"This server reaches the repository {', '.join(used_by)} through {AGENTS[agent_id].get('hostname')}: "
+                "choose another device in the settings of the repository, or remove it, first.",
+                repositories=used_by,
+            )
+        environments = _reached_through(agent_id, HYPERVISORS)
+        if environments:
+            raise api_error(
+                409,
+                "agent_in_use",
+                f"This server reaches the environment {', '.join(environments)} through "
+                f"{AGENTS[agent_id].get('hostname')}: choose another device in the settings of the environment, or "
+                "remove it, first.",
+                inventories=environments,
+            )
         delete_agent(agent_id)
+    agent_tunnel.disconnect(agent_id)
     agent_trust.sync_renewal_hold()
     return {"id": agent_id, "removed": True}
 
@@ -404,6 +438,9 @@ def authenticate(agent_id: str | None, key: str | None) -> dict[str, Any]:
             "sign it up again with a new registration token.",
         )
     return record
+
+
+agent_tunnel.know_agents(lambda agent_id: AGENTS.get(agent_id), authenticate)
 
 
 def heartbeat(

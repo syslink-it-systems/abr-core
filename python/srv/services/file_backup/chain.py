@@ -13,6 +13,11 @@ backup with size and time, from which the agent tells what changed since. The ar
 holds the new and changed files, every folder, and as its last member CHANGES_MEMBER, one line for each entry that is
 gone (R) and each file whose copy is not whole (I). A backup without its index is still restored; the next run after it
 is a full one.
+
+An archive that an agent wrote to the repository's share itself has its list of contents beside it, <name>.toc.gz: one
+line for each member with its kind (f, d), size, time, where its data begins in the archive and its name, and an R or I
+line for what CHANGES_MEMBER says. The server is not in that share's network, and reading every header of a large
+archive from there would take hours. Restoring reads the list, or the archive when it has none.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import re
+import shutil
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +41,7 @@ OBJECT_NAME = re.compile(
     r"^(?P<job>[0-9a-f-]{36})_(?P<time>\d{8}T\d{6}Z)(?:_(?P<kind>inc|diff)_(?P<parent>\d{8}T\d{6}Z))?$"
 )
 INDEX_SUFFIX = ".index"
+CONTENTS_SUFFIX = ".toc.gz"
 CHANGES_MEMBER = ".abr-changes"
 CHANGES_MAX_BYTES = 1 << 30
 # The time of a file whose copy is not whole: it never equals the machine's, so the next backup takes the file again
@@ -128,6 +135,12 @@ def build_index(archive: Path, base: dict[str, str] | None) -> dict[str, str]:
                 fresh[name] = "d\t\t"
             elif info.isreg():
                 fresh[name] = f"f\t{info.size}\t{info.pax_headers.get('mtime') or int(info.mtime)}"
+    return _merged_index(base, fresh, removed, incomplete)
+
+
+def _merged_index(
+    base: dict[str, str] | None, fresh: dict[str, str], removed: list[str], incomplete: list[str]
+) -> dict[str, str]:
     index = dict(base or {})
     for name in removed:
         index.pop(name, None)
@@ -136,6 +149,61 @@ def build_index(archive: Path, base: dict[str, str] | None) -> dict[str, str]:
         if index.get(name, "").startswith("f"):
             index[name] = f"f\t0\t{INCOMPLETE}"
     return index
+
+
+def _contents_lines(source: Path) -> Iterable[tuple[str, str, str, str, str]]:
+    opened = gzip.open(source, "rb") if source.name.endswith(".gz") else source.open("rb")
+    with opened as lines:
+        for line in lines:
+            fields = line.decode("utf-8", "surrogateescape").rstrip("\n").split("\t", 4)
+            if len(fields) != 5:
+                raise ValueError(f"{source.name} holds a line that is not one of a list of contents")
+            yield fields[0], fields[1], fields[2], fields[3], fields[4]
+
+
+def read_contents(source: Path) -> tuple[list[tarfile.TarInfo], list[str], list[str]]:
+    """The members of an archive, what it says is gone and whose copy is not whole, from its list of contents: what
+    reading every header of the archive would tell, without touching it."""
+    members: list[tarfile.TarInfo] = []
+    removed: list[str] = []
+    incomplete: list[str] = []
+    for kind, size, time, offset, name in _contents_lines(source):
+        if kind == "R":
+            removed.append(name)
+        elif kind == "I":
+            incomplete.append(name)
+        elif kind in ("f", "d"):
+            info = tarfile.TarInfo(name)
+            info.mode = 0o755 if kind == "d" else 0o644
+            info.type = tarfile.DIRTYPE if kind == "d" else tarfile.REGTYPE
+            if time:
+                info.mtime = int(float(time))
+                info.pax_headers = {"mtime": time}
+            if kind == "f":
+                info.size, info.offset_data = int(size), int(offset)
+                if info.size < 0 or info.offset_data < 0:
+                    raise ValueError(f"{source.name} holds a negative size")
+            members.append(info)
+        else:
+            raise ValueError(f"{source.name} holds a line of the unknown kind {kind!r}")
+    return members, removed, incomplete
+
+
+def pack_contents(source: Path, target: Path) -> None:
+    """Store a plain list of contents compressed."""
+    with source.open("rb") as plain, gzip.open(target, "wb", compresslevel=6) as out:
+        shutil.copyfileobj(plain, out, 1 << 20)
+
+
+def build_index_from_contents(contents: Path, base: dict[str, str] | None) -> dict[str, str]:
+    """build_index for an archive that is not at hand, from its list of contents."""
+    members, removed, incomplete = read_contents(contents)
+    fresh = {
+        name: "d\t\t" if info.isdir() else f"f\t{info.size}\t{info.pax_headers.get('mtime') or int(info.mtime)}"
+        for info in members
+        if (name := member_name(info))
+    }
+    return _merged_index(base, fresh, removed, incomplete)
 
 
 def write_index(index: dict[str, str], target: Path) -> None:

@@ -15,10 +15,8 @@ from python.srv.plugins import build_hypervisor_plugin
 from python.srv.plugins.hyperv import hyperv_replica
 from python.srv.plugins.vcenter import vcenter_replica
 from python.srv.plugins.vcenter.disk_transport import (
-    VDDK,
     is_connection_failure,
-    parameters_library,
-    transport_problem,
+    session_problem,
 )
 from python.srv.services.api_errors import ApiError
 from python.srv.services.engine import (
@@ -277,7 +275,7 @@ def _attempt(
     platform = _platform(inventory)
     if str(inventory.get("kind") or "") == "vcenter":
         parameters = task.get("parameters") or {}
-        problem = transport_problem(str(parameters.get("vsphere_transport") or VDDK), library=parameters_library(parameters))
+        problem = session_problem(inventory, parameters)
         if problem:
             raise replication_session.ReplicationError(problem)
     replication_session.report_progress(progress_callback, 1, f"Connecting to the target environment {settings['target_inventory_name']}", stage="prepare")

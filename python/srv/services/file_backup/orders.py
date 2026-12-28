@@ -8,6 +8,9 @@ it when it ends. Orders are kept in memory only: a session does not outlive a re
 
 An order is queued until the agent's next report hands it over, receiving while the agent sends the parts of its
 archive, and then finished or failed by the agent's own word, or cancelled when its session is stopped.
+For a repository behind a device (managed_shares.DEVICE) the order names the share, and an agent that reaches it
+writes the archive there itself, so that it does not cross the internet twice. What it sends in parts then is the
+archive's list of contents (chain.read_contents), and its progress reports say how much it has written.
 The parts come in order, each with its index; a part sent again after a lost answer is taken once.
 """
 
@@ -52,7 +55,11 @@ class Order:
     mode: str = ""
     base_size: int = 0
     base_sha256: str = ""
+    # Where the agent may write the archive itself: path, name, username and password; empty for nowhere
+    storage: dict[str, str] = field(default_factory=dict, repr=False)
     state: str = QUEUED
+    # What the agent says it has written there
+    written_bytes: int = 0
     handed_over: int = 0
     next_index: int = 0
     received_bytes: int = 0
@@ -86,6 +93,8 @@ class Order:
         }
         if self.mode:
             order["mode"] = self.mode
+        if self.storage:
+            order["storage"] = dict(self.storage)
         if self.base_sha256:
             order["base"] = {"size": self.base_size, "sha256": self.base_sha256}
         return order
@@ -104,6 +113,7 @@ def open_order(
     excludes: list[str],
     mode: str = "",
     base_index: tuple[Path, int, str] | None = None,
+    storage: dict[str, str] | None = None,
 ) -> Order:
     """Open an order for an agent; base_index is the index of the backup that an incremental or differential builds on:
     the unpacked file, which the order takes over, its size and its SHA-256."""
@@ -117,6 +127,7 @@ def open_order(
         excludes=list(excludes),
         folder=folder,
         mode=mode,
+        storage=dict(storage or {}),
     )
     order.archive.touch()
     if base_index is not None:
@@ -205,6 +216,20 @@ def receive_part(agent_id: str, order_id: str, index: int, data: bytes) -> dict[
         return {"received_bytes": order.received_bytes, "next_index": order.next_index}
 
 
+def note_progress(agent_id: str, order_id: str, written: Any) -> dict[str, Any]:
+    """The agent's word on how much of the archive it has written to the share itself. Refused like a part once the
+    session was stopped, which is how the agent learns of that."""
+    with _CHANGED:
+        order = _agent_order(agent_id, order_id)
+        if not order.storage:
+            raise api_error(409, "order_without_storage", "This order's archive is sent in parts.", id=order_id)
+        order.state = RECEIVING
+        order.written_bytes = max(order.written_bytes, _count(written))
+        order.last_activity = time.monotonic()
+        _CHANGED.notify_all()
+        return {"written_bytes": order.written_bytes}
+
+
 def read_base(agent_id: str, order_id: str, offset: int) -> bytes:
     """Up to PART_BYTES, from offset, of the index of the backup that the order builds on."""
     with _CHANGED:
@@ -253,6 +278,9 @@ def finish(agent_id: str, order_id: str, report: dict[str, Any]) -> dict[str, An
             "unchanged": _count(report.get("unchanged")),
             "removed": _count(report.get("removed")),
             "archive_bytes": _count(report.get("archive_bytes")),
+            # What the agent wrote to the order's storage; what it sent is then the list of contents
+            "stored_bytes": _count(report.get("stored_bytes")) if order.storage else 0,
+            "storage_problem": str(report.get("storage_problem") or "")[:1000],
             "archive_sha256": str(report.get("archive_sha256") or "").lower(),
         }
         order.report = summary

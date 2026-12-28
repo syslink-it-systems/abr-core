@@ -15,6 +15,7 @@ from ..errors import CliError, CliStructuredError, cli_error_from_response
 from ..exit_codes import GENERAL_ERROR, INVALID_STATE, INVALID_USAGE, NOT_FOUND
 from ..models.views import human_size
 from ..parsing.common_arguments import add_name_or_id_selector
+from ..parsing.device_arguments import add_device_arguments, device_payload
 from ..parsing.secret_arguments import (
     REPO_HOST_PASSWORD_ENV_VAR,
     REPO_PASSWORD_ENV_VAR,
@@ -34,7 +35,7 @@ DEFAULT_REPOSITORY_TIMEOUT_SECONDS = 300
 IMMUTABILITY_VALIDATION_TIMEOUT_SECONDS = 21600
 STORAGE_VALIDATION_TIMEOUT_SECONDS = 900
 # An edit of these reruns the repository check, which in lock mode probes a session on the share.
-SMB_CONNECTION_FIELDS = ("path", "server", "share", "username", "password", "host_username", "host_password", "smb_version")
+SMB_CONNECTION_FIELDS = ("path", "server", "share", "username", "password", "host_username", "host_password", "smb_version", "agent_id")
 SHARE_COLUMNS = [
     ("name", "NAME"),
     ("path", "PATH"),
@@ -154,6 +155,8 @@ def _validate_create_args(args: argparse.Namespace) -> None:
     _validate_immutability_args(args, repo_type=repo_type)
     if getattr(args, "create_bucket", None) and repo_type != "s3":
         raise ValueError("--create-bucket is only available for s3 repositories")
+    if repo_type != "smb" and getattr(args, "via_agent", None):
+        raise ValueError("--via-agent is only available for smb repositories")
     if repo_type == "local":
         if not getattr(args, "path", None):
             raise ValueError("local repositories require --path")
@@ -205,6 +208,8 @@ def _validate_edit_args(current: dict[str, object], args: argparse.Namespace) ->
         raise ValueError("--host-user, --host-password and --no-host-user are only available for smb repositories")
     if repo_type != "smb" and getattr(args, "smb_version", None):
         raise ValueError("--smb-version is only available for smb repositories")
+    if repo_type != "smb" and (getattr(args, "via_agent", None) or getattr(args, "direct", None)):
+        raise ValueError("--via-agent and --direct are only available for smb repositories")
     if getattr(args, "no_host_user", None) and getattr(args, "host_password", None):
         raise ValueError("--no-host-user removes the host account and its password: give it without --host-password")
     if repo_type != "s3":
@@ -513,6 +518,7 @@ class RepositoryCommands:
             help="SMB: 3 (the default) opens the share with SMB 3.0 or later, encrypted; 2 is for old file servers without it "
             "and is not encrypted",
         )
+        add_device_arguments(add, reaches="SMB: reach the file server")
         add.add_argument("--description", help="Repository description: free text in any script, one line")
         add.add_argument(
             "--force",
@@ -811,6 +817,7 @@ class RepositoryCommands:
             help="SMB: 3 (the default of a new repository) opens the share with SMB 3.0 or later, encrypted; 2 is for old file servers without it "
             "and is not encrypted",
         )
+        add_device_arguments(edit, reaches="SMB: reach the file server", can_reset=True)
         edit.add_argument("--description", help="Updated repository description: free text in any script, one line")
         edit.add_argument("--bucket", help="Updated S3 bucket name")
         edit.add_argument("--prefix", help="Updated S3 key prefix")
@@ -967,6 +974,7 @@ class RepositoryCommands:
             payload["host_password"] = args.host_password
         if getattr(args, "smb_version", None):
             payload["smb_version"] = args.smb_version
+        payload.update(device_payload(deps.context.api_client, args))
         payload.update({k: v for k, v in _parse_remote_address(args.type, args.address).items() if payload.get(k) in {None, ""}})
         if getattr(args, "shared", None) is False:
             payload["shared"] = False
@@ -1114,6 +1122,7 @@ class RepositoryCommands:
             "host_password": getattr(args, "host_password", None),
             "smb_version": getattr(args, "smb_version", None),
         }.items() if value is not None}
+        payload.update(device_payload(deps.context.api_client, args))
         if args.address:
             payload.update(_parse_remote_address(str(current.get("type") or ""), args.address))
         if str(current.get("type") or "").lower() == "s3":

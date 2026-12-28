@@ -7,6 +7,7 @@ import socket
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from ...core.lan_route import RouteError, create_connection, node_options, route_of
 from ...core.server_defaults import env_int
 
 
@@ -117,7 +118,7 @@ def direct_host_refusal(
         return EsxHostInClusterError(cluster), ""
     if not management_server:
         return None, ""
-    vcenter = registered_vcenter(management_server, str(record.get("id") or ""), inventories)
+    vcenter = registered_vcenter(management_server, record, inventories)
     vcenter_name = str((vcenter or {}).get("name") or "")
     reason = ""
     if vcenter is not None and not cluster:
@@ -146,13 +147,19 @@ def is_vsphere_record(record: dict[str, Any]) -> bool:
     return str(record.get("type") or "").strip().lower() == "vsphere" or str(record.get("kind") or "").strip().lower() == "vcenter"
 
 
-def registered_vcenter(management_server: str, own_id: str, inventories: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+def registered_vcenter(
+    management_server: str, host_record: dict[str, Any], inventories: Iterable[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The inventory of the vCenter that manages a host, reached through the same device as the host if through any:
+    another customer's network may have a vCenter of the same private address."""
+    own_id = str(host_record.get("id") or "")
+    route = route_of(host_record.get("metadata"))
     wanted = addresses_of(management_server)
     for record in inventories:
         if str(record.get("id") or "") == own_id or not is_vsphere_record(record):
             continue
         metadata = record.get("metadata") if isinstance(record.get("metadata"), dict) else {}
-        if addresses_of(metadata.get("host") or record.get("address")) & wanted:
+        if route_of(metadata) == route and addresses_of(metadata.get("host") or record.get("address")) & wanted:
             return record
     return None
 
@@ -167,7 +174,7 @@ def direct_host_cluster(
     management_server = str(host.get("management_server") or "")
     if not management_server:
         return None
-    vcenter = registered_vcenter(management_server, str(record.get("id") or ""), inventories)
+    vcenter = registered_vcenter(management_server, record, inventories)
     if vcenter is None:
         raise EsxHostClusterUnknownError(management_server)
     return vcenter_cluster_of(host, record, vcenter, connect=connect)
@@ -184,8 +191,11 @@ def vcenter_cluster_of(
     port = int(metadata.get("port", 443) or 443)
     try:
         try:
-            with socket.create_connection((address, port), timeout=env_int("ALTASTOR_INVENTORY_CONNECT_TIMEOUT_SECONDS")):
-                pass
+            create_connection(
+                (address, port), env_int("ALTASTOR_INVENTORY_CONNECT_TIMEOUT_SECONDS"), route_of(metadata)
+            ).close()
+        except RouteError:
+            raise
         except OSError as exc:
             raise ConnectionError(f"{address}:{port} is not reachable from the backup server") from exc
         with connect(
@@ -194,6 +204,7 @@ def vcenter_cluster_of(
             str(credentials.get("password") or ""),
             port=port,
             verify_ssl=bool(metadata.get("verify_ssl", False)),
+            **node_options(metadata),
         ) as center:
             return center.cluster_of_host(str(host.get("uuid") or ""), str(own_metadata.get("host") or record.get("address") or ""))
     except Exception as exc:

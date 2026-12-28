@@ -30,6 +30,7 @@ bleiben erhalten. Ein Update des Servers aktualisiert die Agents nicht.
 | Dateien auf den Rechner zurückschreiben | 1.2.0 |
 | Incremental und Differential | 1.3.0 |
 | Neues Zertifikat und neue Adresse des Servers | 1.4.0 |
+| [Gerät für NAS und Hosts im LAN](02-repositories.md#speicher-im-lan-über-ein-gerät), wenn der Server im Internet steht | 1.5.0 |
 
 ## Dateien sichern
 

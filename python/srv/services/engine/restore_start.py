@@ -610,9 +610,7 @@ def plan_restore_session(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[
     encryption_key = encryption_keys.restore_point_key(point, str(payload.get("encryption_key") or ""))
     transport_parameters = job_records.session_transport_parameters(target_inventory)
     if transport_parameters:
-        problem = disk_transport.transport_problem(
-            transport_parameters["vsphere_transport"], library=disk_transport.parameters_library(transport_parameters)
-        )
+        problem = disk_transport.session_problem(target_inventory, transport_parameters)
         common._ensure(problem is None, 503, "transport_unavailable", str(problem), transport=transport_parameters["vsphere_transport"])
 
     if proxmox:

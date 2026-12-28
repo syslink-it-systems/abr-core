@@ -43,6 +43,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
 
 from ...core.credential_encryption import decrypt_secret, is_encrypted
+from ...core.lan_route import LanRoute
 from ...core.s3_diagnosis import CONNECTIVITY, CREDENTIALS, describe_s3_failure, without_create_hint
 from ...core.mongo_db_wrapper import (
     BACKUPS,
@@ -223,7 +224,7 @@ def own_storage(cluster: Any, shell: NodeShell, hypervisor_id: str) -> str:
 
 
 def node_repository(
-    repository: dict[str, Any], abr_path: str, node_address: str
+    repository: dict[str, Any], abr_path: str, node_address: str, route: LanRoute | None = None
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """The run file's repository and the secrets it needs: an S3 bucket, or the share of an SMB repository with the
     account the repository gives the hosts, its host account in lock mode and otherwise its one account.
@@ -252,7 +253,7 @@ def node_repository(
             "secret_key": s3["secret_key"]
         }
     try:
-        reached = for_hyperv_host(repository, node_address) or repository
+        reached = for_hyperv_host(repository, node_address, route) or repository
     except VhdxToolError as exc:
         raise PveBackupError(str(exc).replace("Hyper-V host", "PVE node")) from exc
     metadata = reached.get("metadata") if isinstance(reached.get("metadata"), dict) else {}
@@ -1700,7 +1701,7 @@ def run_pve_backup(task: dict[str, Any], progress_callback: ProgressCallback = N
                 if unchanged is not None:
                     return unchanged
             node_address = str(cluster.access.node(node).get("address") or node)
-            run_repository, secrets = node_repository(repository, abr_path, node_address)
+            run_repository, secrets = node_repository(repository, abr_path, node_address, cluster.access.route)
             if encryption_key:
                 secrets["key"] = encryption_key
             shell = cluster.shell(node)

@@ -8,6 +8,7 @@ import threading
 from typing import Any
 from uuid import uuid4
 
+from python.srv.core import lan_route
 from python.srv.core.mongo_db_wrapper import (
     HYPERVISORS,
     JOBS,
@@ -33,7 +34,7 @@ from python.srv.plugins.vcenter.host_cluster import (
     EsxHostInClusterError,
     bypass_warning,
 )
-from python.srv.services import catalog_events, vsphere_access
+from python.srv.services import agent_tunnel, catalog_events, vsphere_access
 from python.srv.services.api_errors import ApiError, api_error
 from python.srv.services.engine import (
     common,
@@ -62,6 +63,9 @@ from python.srv.services.inventory_management import (
 )
 
 LOGGER = logging.getLogger(__name__)
+
+# What this server can reach through a device in another network (core/lan_route)
+DEVICE_TYPES = ("vsphere", "hyper-v", "proxmox-ve")
 
 # Whether `inventory add` kicks off VM discovery in the background. Off by
 # default so engine-level tests stay deterministic; the running server enables
@@ -132,8 +136,9 @@ def schedule_inventory_discovery(inventory_id: str, *, force: bool = False) -> t
     return thread
 
 
-def _inventory_endpoint_key(record: dict[str, Any]) -> tuple[str, int]:
-    """(host, port) of the box a record points at, for duplicate detection.
+def _inventory_endpoint_key(record: dict[str, Any]) -> tuple[str, int, str]:
+    """(host, port, device) of the box a record points at, for duplicate detection. Behind another device the same
+    private address is another box.
 
     The host is re-derived from `address` rather than read from
     `metadata["host"]` so that records written by either inventory-create path
@@ -146,7 +151,21 @@ def _inventory_endpoint_key(record: dict[str, Any]) -> tuple[str, int]:
     except (TypeError, ValueError):
         port = 0
     host = extract_host(str(record.get("address") or record.get("endpoint") or ""))
-    return host.strip().lower(), port
+    return host.strip().lower(), port, str((metadata or {}).get(lan_route.DEVICE) or "")
+
+
+def set_device(inventory_type: str, given: Any) -> str:
+    """The agent of a request's agent_id, the device this server reaches the inventory through; empty for none."""
+    device = str(given or "").strip()
+    if not device:
+        return ""
+    common._ensure(
+        inventory_type in DEVICE_TYPES,
+        422,
+        "invalid_inventory",
+        f"agent_id is for an inventory of the types {', '.join(DEVICE_TYPES)} only",
+    )
+    return agent_tunnel.network_device(device)
 
 
 def _inventory_api_or_422(inventory_type: str, payload: dict[str, Any]) -> str | None:
@@ -236,7 +255,9 @@ def _apply_inventory_access(record: dict[str, Any], payload: dict[str, Any], *, 
     if api_asked and metadata.get("vsphere_transport"):
         api = access["api"]
         library = disk_transport.explicit_library(access["vddk_library"], access["vddk_library_source"])
-        problem = disk_transport.transport_problem(api, library=library)
+        problem = disk_transport.transport_problem(api, library=library) or disk_transport.device_problem(
+            record, api, access["vddk_library"]
+        )
         common._ensure(problem is None, 503, "transport_unavailable", str(problem), transport=api, fields={"api": str(problem)})
     return True
 
@@ -307,7 +328,8 @@ def create_inventory_record(payload: dict[str, Any]) -> dict[str, Any]:
     # Reject both a reused name and a second registration of the same box: the
     # same host under two names yields duplicate snapshots and duplicate jobs
     # racing each other on one vCenter.
-    endpoint_key = (extract_host(address).strip().lower(), effective_port)
+    device = set_device(inventory_type, payload.get("agent_id"))
+    endpoint_key = (extract_host(address).strip().lower(), effective_port, device)
     for existing in catalog_records(HYPERVISORS):
         if str(existing.get("name") or "").lower() == name.lower():
             raise api_error(409, "inventory_name_exists", "Inventory name already exists", name=name)
@@ -353,6 +375,7 @@ def create_inventory_record(payload: dict[str, Any]) -> dict[str, Any]:
             "token": token or None,
             **({"bypass_vcenter": True} if bypass_vcenter else {}),
             **({"ssh": {"port": ssh_port, "host_key": ""}} if over_ssh else {}),
+            **({lan_route.DEVICE: device} if device else {}),
         },
     }
     _apply_inventory_access(record, payload, creating=True)
@@ -571,6 +594,12 @@ def edit_inventory_record(record_id: str, payload: dict[str, Any]) -> dict[str, 
         metadata["verify_ssl"] = not bool(payload["insecure"])
         normalized["metadata"] = metadata
         normalized["updated_at"] = utc_now()
+    if payload.get("agent_id") is not None:
+        device = set_device(inventory_type_from_record(record), payload["agent_id"])
+        metadata = dict(normalized.get("metadata") if isinstance(normalized.get("metadata"), dict) else {})
+        metadata[lan_route.DEVICE] = device or None
+        normalized["metadata"] = metadata
+        normalized["updated_at"] = utc_now()
     if _apply_inventory_access(normalized, payload, creating=False):
         normalized["updated_at"] = utc_now()
     if "token" in payload and payload["token"] is not None:
@@ -584,11 +613,11 @@ def edit_inventory_record(record_id: str, payload: dict[str, Any]) -> dict[str, 
             common._ensure(bool(new_name.strip()), 422, "invalid_inventory", "Inventory name must not be empty")
             common._ensure_ascii_name(new_name, field="Inventory name", code="invalid_inventory")
         normalized = apply_inventory_updates(normalized, updates)
-    common._ensure(any(key in payload for key in ("name", "address", "port", "ssh_port", "protocol", "username", "password", "description", "token", "insecure", "api", "transport", "vddk_library")), 422, "invalid_inventory", "inventory edit requires at least one editable option")
+    common._ensure(any(key in payload for key in ("name", "address", "port", "ssh_port", "protocol", "username", "password", "description", "token", "insecure", "api", "transport", "vddk_library", "agent_id")), 422, "invalid_inventory", "inventory edit requires at least one editable option")
     if connection_fields_changed(payload):
         verifies = bool((normalized.get("metadata") or {}).get("verify_ssl", True))
         endpoint_or_tls_changed = payload.get("insecure") is False or any(
-            payload.get(field) is not None for field in ("address", "port", "ssh_port", "protocol")
+            payload.get(field) is not None for field in ("address", "port", "ssh_port", "protocol", "agent_id")
         )
         try:
             normalized = _recheck_inventory_connection(normalized, refuse_untrusted_certificate=verifies and endpoint_or_tls_changed)

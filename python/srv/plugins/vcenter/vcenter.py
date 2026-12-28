@@ -18,6 +18,7 @@ from xml.sax.saxutils import escape
 from pyVim.connect import Disconnect, SmartConnect
 from pyVmomi import vim, vmodl
 from ...core.credential_encryption import StoredCredentialUnreadable, is_encrypted, unreadable_credential_message
+from ...core.lan_route import LanRoute, create_connection
 from ...core.server_defaults import env_int
 from ..hypervisor import Hypervisor, QuiesceFailedError, guest_ip_address
 from . import esxi_ssh
@@ -565,12 +566,14 @@ class VCenterNode(Hypervisor):
         port: int = 443,
         verify_ssl: bool = False,
         ssh: EsxiSsh | None = None,
+        route: LanRoute | None = None,
     ) -> None:
         self.host = host
         self.user = user
         self.password = password
         self.port = port
         self.verify_ssl = verify_ssl
+        self.route = route
         self.si: Optional[Any] = None
         # Guards the connection itself (re-login / reconnect), so the keepalive
         # thread below can never swap self.si out from under a caller.
@@ -667,10 +670,13 @@ class VCenterNode(Hypervisor):
         context = self._ssl_context()
         connect_seconds = _connect_seconds()
         try:
-            socket.create_connection((self.host, int(self.port)), timeout=connect_seconds).close()
+            create_connection((self.host, int(self.port)), connect_seconds, self.route).close()
         except TimeoutError as exc:
             raise TimeoutError(f"{self.host}:{self.port} did not answer within {connect_seconds}s") from exc
-        si = SmartConnect(host=self.host, port=self.port, user=self.user, pwd=self.password, sslContext=context)
+        proxy = dict(zip(("httpProxyHost", "httpProxyPort"), self.route.proxy())) if self.route else {}
+        si = SmartConnect(
+            host=self.host, port=self.port, user=self.user, pwd=self.password, sslContext=context, **proxy
+        )
         try:
             self._thumbprint = _session_thumbprint(si._stub)
             _bound_waits(si._stub, connect_seconds, _unanswered_seconds())
@@ -808,7 +814,7 @@ class VCenterNode(Hypervisor):
 
     def _presented_certificate(self) -> bytes | None:
         """Reads the certificate on a connection of its own, checked as the session's is."""
-        with socket.create_connection((self.host, int(self.port)), timeout=_connect_seconds()) as connection:
+        with create_connection((self.host, int(self.port)), _connect_seconds(), self.route) as connection:
             with self._ssl_context().wrap_socket(connection, server_hostname=self.host) as tls:
                 return tls.getpeercert(binary_form=True)
 

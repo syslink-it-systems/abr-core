@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from ...core.lan_route import LanRoute, create_connection
 from ...core.storage_tool import APP_ROOT, REPO_ROOT
 from ...core.utils import utc_now
 from .node_helper import (
@@ -581,6 +582,7 @@ def set_up_cluster(
     check_new: Callable[[str | None, list[str]], None] | None = None,
     package: Path | None = None,
     progress: Progress | None = None,
+    route: LanRoute | None = None,
 ) -> dict[str, Any]:
     """Sets the cluster up and returns what the inventory keeps: the "pve" metadata, the token's secret, the cluster's
     name and nodes, and warnings about nodes that could not be set up."""
@@ -598,6 +600,7 @@ def set_up_cluster(
         api_port=api_port,
         password=root_password,
         host_keys=first_pins or None,
+        route=route,
     ) as first:
         major = pve_major_version(first.run(["pveversion"]).text)
         if major != SUPPORTED_MAJOR_VERSION:
@@ -611,7 +614,7 @@ def set_up_cluster(
         subject = f"cluster {cluster}" if cluster else f"node {nodes[0]['name']}"
         _say(progress, f"Setting up {subject} for SYS-PROTECT through {address}")
 
-        made = _Made(ssh_port=ssh_port)
+        made = _Made(ssh_port=ssh_port, route=route)
         try:
             return _set_up(
                 first,
@@ -645,6 +648,7 @@ class _Made:
     another inventory or appliance."""
 
     ssh_port: int
+    route: LanRoute | None = None
     ssh_key: str = ""
     helper: bool = False
     key: bool = False
@@ -659,7 +663,11 @@ class _Made:
 
 def _remove_package(node: Mapping[str, Any], made: _Made) -> None:
     with open_shell(
-        str(node["address"]), port=made.ssh_port, private_key=made.ssh_key, host_keys=list(node["host_keys"])
+        str(node["address"]),
+        port=made.ssh_port,
+        private_key=made.ssh_key,
+        host_keys=list(node["host_keys"]),
+        route=made.route,
     ) as shell:
         removed, dependencies = shell.helper.remove_package()
     if removed:
@@ -728,11 +736,14 @@ class PortsUnreachableError(SshUnreachableError):
 API_SERVER = "pve-api-daemon"
 
 
-def _api_problem(address: str, port: int) -> str | None:
+def _api_problem(address: str, port: int, route: LanRoute | None = None) -> str | None:
     host = f"[{address}]" if ":" in address else address
     try:
         response = httpx.get(
-            f"https://{host}:{port}/api2/json/version", verify=False, timeout=httpx.Timeout(CONNECT_TIMEOUT_SECONDS)
+            f"https://{host}:{port}/api2/json/version",
+            verify=False,
+            timeout=httpx.Timeout(CONNECT_TIMEOUT_SECONDS),
+            proxy=route.proxy_url() if route else None,
         )
     except (httpx.ConnectError, httpx.ReadError) as exc:
         detail = str(exc) or type(exc).__name__
@@ -753,16 +764,26 @@ def _api_problem(address: str, port: int) -> str | None:
     return f"something answers there over HTTPS, but not as the Proxmox VE API ({what})"
 
 
-def _open_first(address: str, *, progress: Progress | None, ssh_port: int, api_port: int, **options: Any) -> NodeShell:
-    problem = _api_problem(address, api_port)
+def _open_first(
+    address: str,
+    *,
+    progress: Progress | None,
+    ssh_port: int,
+    api_port: int,
+    route: LanRoute | None = None,
+    **options: Any,
+) -> NodeShell:
+    problem = _api_problem(address, api_port, route)
     if problem is not None:
-        _refuse_closed_api(address, ssh_port, api_port, problem)
-    return open_shell(address, progress=progress, port=ssh_port, **options)
+        _refuse_closed_api(address, ssh_port, api_port, problem, route)
+    return open_shell(address, progress=progress, port=ssh_port, route=route, **options)
 
 
-def _refuse_closed_api(address: str, ssh_port: int, api_port: int, problem: str) -> None:
+def _refuse_closed_api(
+    address: str, ssh_port: int, api_port: int, problem: str, route: LanRoute | None = None
+) -> None:
     try:
-        socket.create_connection((address, ssh_port), timeout=CONNECT_TIMEOUT_SECONDS).close()
+        create_connection((address, ssh_port), CONNECT_TIMEOUT_SECONDS, route).close()
     except socket.gaierror:
         return
     except OSError as exc:
@@ -778,9 +799,13 @@ def _refuse_closed_api(address: str, ssh_port: int, api_port: int, problem: str)
     )
 
 
-def _check_api_answers(addresses: list[str], *, port: int, token_id: str, certificates: list[str]) -> None:
+def _check_api_answers(
+    addresses: list[str], *, port: int, token_id: str, certificates: list[str], route: LanRoute | None = None
+) -> None:
     try:
-        with PveApi(addresses, port=port, token_id=token_id, token_secret="-", trusted_certificates=certificates) as api:
+        with PveApi(
+            addresses, port=port, token_id=token_id, token_secret="-", trusted_certificates=certificates, route=route
+        ) as api:
             api.get("/version")
     except PveApiError as exc:
         if exc.status is None:
@@ -834,7 +859,12 @@ def _set_up(
             continue
         try:
             with open_shell(
-                node["address"], progress=progress, port=ssh_port, private_key=ssh_key, host_keys=node["host_keys"]
+                node["address"],
+                progress=progress,
+                port=ssh_port,
+                private_key=ssh_key,
+                host_keys=node["host_keys"],
+                route=made.route,
             ) as shell:
                 if not node["local"]:
                     own_keys = str(shell.helper.cluster_info().get("host_keys") or "")
@@ -850,12 +880,23 @@ def _set_up(
         _say(progress, f"Changed: {change}")
 
     addresses = [address] + [node["address"] for node in nodes if node["address"] and node["address"] != address]
-    _check_api_answers(addresses, port=api_port, token_id=f"{USER}!{token_name(inventory_id)}", certificates=certificates)
+    _check_api_answers(
+        addresses,
+        port=api_port,
+        token_id=f"{USER}!{token_name(inventory_id)}",
+        certificates=certificates,
+        route=made.route,
+    )
     token_id, token_secret = _ensure_access(first, inventory_id, inventory_name, made)
     _say(progress, f"Created API token {token_id} with role {ROLE} on /")
     try:
         with PveApi(
-            addresses, port=api_port, token_id=token_id, token_secret=token_secret, trusted_certificates=certificates
+            addresses,
+            port=api_port,
+            token_id=token_id,
+            token_secret=token_secret,
+            trusted_certificates=certificates,
+            route=made.route,
         ) as api:
             api.get(f"/nodes/{nodes[0]['name']}/storage/{storage}/status")
     except PveApiError as exc:

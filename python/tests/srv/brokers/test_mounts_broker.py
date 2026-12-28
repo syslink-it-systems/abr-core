@@ -133,6 +133,11 @@ class MountTests(_Case):
         self.assertTrue(all(PASSWORD not in part for part in self.fake.calls[0]))
         self.assertEqual(set(self.fake.environments[0]), {"PATH", "LC_ALL", "PASSWD_FD"})
 
+    def test_a_port_other_than_smbs_is_given_to_the_mount(self) -> None:
+        self.mount(server="127.0.0.1", port=40001)
+        [argv] = self.fake.calls
+        self.assertEqual((argv[1], argv[4].split(",")[-1]), ("//127.0.0.1/backups", "port=40001"))
+
     def test_a_trial_mount_has_its_own_point(self) -> None:
         result = self.mount(trial=True)
 
@@ -276,6 +281,10 @@ class ValidationTests(_Case):
             ({"trial": "yes"}, "true or false"),
             ({"server": 5}, "must be a text"),
             ({"options": "uid=0"}, "unknown: options"),
+            ({"port": 0}, "from 1 to 65535"),
+            ({"port": 65536}, "from 1 to 65535"),
+            ({"port": "445,uid=0"}, "from 1 to 65535"),
+            ({"port": True}, "from 1 to 65535"),
         ):
             with self.subTest(changes=changes):
                 self.assertIn(words, self.refused(lambda changes=changes: self.mount(**changes)).message)

@@ -6,6 +6,7 @@ pypsrp
 pyvmomi
 requests
 uvicorn
+websockets
 cryptography
 paramiko
 pyotp

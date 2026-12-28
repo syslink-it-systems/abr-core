@@ -35,6 +35,8 @@ import paramiko
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
+from ...core.lan_route import LanRoute, create_connection
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_PORT = 22
@@ -178,6 +180,7 @@ class NodeShell:
         password: str | None = None,
         host_keys: Sequence[str] | None = None,
         timeout: float = CONNECT_TIMEOUT_SECONDS,
+        route: LanRoute | None = None,
     ) -> None:
         if not private_key and not password:
             raise ValueError("SSH to a PVE node needs a private key or a password")
@@ -188,6 +191,7 @@ class NodeShell:
         self._password = password
         self._pinned = [normalized_key(line) for line in host_keys or []]
         self._timeout = timeout
+        self._route = route
         self._transport: paramiko.Transport | None = None
         self._sftp: paramiko.SFTPClient | None = None
         self._helper: Any = None
@@ -214,7 +218,7 @@ class NodeShell:
         if self._transport is not None and self._transport.is_active():
             return
         try:
-            sock = socket.create_connection((self.address, self.port), timeout=self._timeout)
+            sock = create_connection((self.address, self.port), self._timeout, self._route)
         except OSError as exc:
             raise SshUnreachableError(f"SSH to {self.address}:{self.port} cannot be reached: {exc}", port=self.port) from exc
         # Every command is a few small packets each way; without this each waits for the peer's delayed ACK.
