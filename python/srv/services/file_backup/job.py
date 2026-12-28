@@ -51,6 +51,8 @@ ProgressCallback = Callable[[dict[str, Any]], None] | None
 
 # The first agent that sends only what changed since an earlier backup
 BASE_AGENT_VERSION = "1.3.0"
+# The first agent that writes its archive to a share itself
+STORAGE_AGENT_VERSION = "1.5.0"
 # How long an order may wait for its agent to take it, and how long the agent may stay silent while it sends
 PICKUP_TIMEOUT_SECONDS = 15 * 60
 STALL_TIMEOUT_SECONDS = 10 * 60
@@ -317,11 +319,13 @@ def _wait_for_agent(
             last_bytes = max(last_bytes, 0)
         else:
             # Reported on every step, also without news: the callback is where a stop of the session shows
-            last_bytes = order.received_bytes
+            last_bytes = max(order.received_bytes, order.written_bytes)
             _report(
                 progress_callback,
                 5,
-                f"Received {_size_text(last_bytes)} from {name}",
+                f"{name} wrote {_size_text(last_bytes)} to the share"
+                if order.written_bytes
+                else f"Received {_size_text(last_bytes)} from {name}",
                 stage="receive",
                 transferred_bytes=last_bytes,
                 log_entry=False,
@@ -347,6 +351,11 @@ def _in_folder(repository: dict[str, Any]) -> bool:
 def stored_names(repository: dict[str, Any], set_id: str) -> list[str]:
     """The backups of one machine of a job (its set ID, job_settings.members_of) in a repository, newest first. Raises StorageToolError (S3) or OSError (a folder) when it
     cannot be listed."""
+    from python.srv.services.repository_mounts import device_problem
+
+    offline = device_problem(repository)
+    if offline:
+        raise OSError(offline)
     where = file_backup_folder(repository)
     if _in_folder(repository):
         folder = Path(where)
@@ -398,6 +407,7 @@ def _remove(repository: dict[str, Any], where: str, name: str) -> None:
     """Remove a backup, and its index first: an index that stays behind would be of no use."""
     if _in_folder(repository):
         (Path(where) / f"{name}{FOLDER_INDEX_SUFFIX}").unlink(missing_ok=True)
+        (Path(where) / f"{name}{chain.CONTENTS_SUFFIX}").unlink(missing_ok=True)
         (Path(where) / f"{name}{ARCHIVE_SUFFIX}").unlink()
         return
     with contextlib.suppress(StorageToolError):  # a backup of a job in full mode has none
@@ -469,6 +479,97 @@ def _base_of_run(
     return base, index
 
 
+def _storage_of_run(
+    repository: dict[str, Any], agent: dict[str, Any], set_id: str, kind: str, base: str | None
+) -> tuple[dict[str, str] | None, str | None]:
+    """Where the agent writes the archive itself, the share of a repository that lies behind a device, and the name the
+    backup then gets. Neither for a repository this server reaches itself, and for an agent that cannot do that."""
+    from python.srv.plugins.hyperv.vhdx_tool import windows_share
+    from python.srv.services import repository_mounts
+    from python.srv.services.agent_tunnel import version_tuple
+
+    share = windows_share(repository)
+    if repository_mounts.device_of(repository) is None or not share:
+        return None, None
+    if version_tuple(agent.get("agent_version")) < version_tuple(STORAGE_AGENT_VERSION):
+        return None, None
+    folder = Path(file_backup_folder(repository))
+    folder.mkdir(mode=0o750, exist_ok=True)
+    metadata = repository.get("metadata") or {}
+    name = chain.compose(set_id, _object_time(), kind, base)
+    storage = {
+        "path": f"{share}\\{folder.name}",
+        "file": _partial_name(name),
+        "username": str(metadata.get("username") or ""),
+        "password": repository_mounts._password(repository),
+    }
+    return storage, name
+
+
+def _partial_name(name: str) -> str:
+    return f".{name}{ARCHIVE_SUFFIX}.partial"
+
+
+def _wait_for_device(repository: dict[str, Any], progress_callback: ProgressCallback) -> None:
+    """A repository behind a device is there when the device is: a laptop that sleeps over the job's time gets the
+    minutes an agent gets."""
+    from python.srv.services import agent_tunnel, repository_mounts
+    from python.srv.services.share_mount import ensure_share_mounted
+
+    device = repository_mounts.device_of(repository)
+    if device is None:
+        return
+    message = f"Waiting for the device {agent_tunnel.agent_name(device)}, through which repository {repository.get('name')} is reached"
+    shown = {"logged": False}
+
+    def waiting() -> None:
+        _report(progress_callback, 1, message, stage="waiting", log_entry=not shown["logged"])
+        shown["logged"] = True
+
+    if not agent_tunnel.wait_connected(device, PICKUP_TIMEOUT_SECONDS, step=WAIT_STEP_SECONDS, on_wait=waiting):
+        raise RuntimeError(agent_tunnel.offline_message(device))
+    ensure_share_mounted(repository)
+
+
+def _keep_written(
+    repository: dict[str, Any], where: str, left_as: str, name: str, order: orders.Order, warnings: list[str]
+) -> int:
+    """Take the archive the agent wrote to the share into the backups, with its list of contents. Answers its size."""
+    folder = Path(where)
+    partial = folder / left_as
+    expected = int(order.report.get("stored_bytes") or 0)
+    try:
+        actual = partial.stat().st_size
+    except OSError as exc:
+        raise RuntimeError(f"The archive the agent wrote is not in repository {repository.get('name')}: {exc}") from None
+    if actual != expected:
+        raise RuntimeError(
+            f"The archive in repository {repository.get('name')} has {actual} bytes, and the agent wrote {expected}: the "
+            "backup is not kept"
+        )
+    packed = order.folder / "contents.gz"
+    try:
+        chain.pack_contents(order.archive, packed)
+        _save(repository, where, name, packed, packed.stat().st_size, suffix=chain.CONTENTS_SUFFIX)
+    except (OSError, RuntimeError) as exc:
+        warnings.append(f"The list of contents of this backup could not be stored, so opening it reads the whole archive: {exc}")
+    partial.replace(folder / f"{name}{ARCHIVE_SUFFIX}")
+    return expected
+
+
+def _drop_written(repository: dict[str, Any], set_id: str) -> None:
+    """Remove what runs of this machine left in the share without finishing; there is one run of it at a time."""
+    from python.srv.services.repository_mounts import device_of, device_problem
+
+    if device_of(repository) is None or device_problem(repository):
+        return
+    folder = Path(file_backup_folder(repository))
+    with contextlib.suppress(OSError):
+        for left in list(folder.glob(f".{set_id}_*{ARCHIVE_SUFFIX}.partial")):
+            with contextlib.suppress(OSError):
+                left.unlink()
+
+
 def _store_index(
     repository: dict[str, Any], where: str, name: str, order: orders.Order, has_base: bool, warnings: list[str]
 ) -> None:
@@ -476,7 +577,9 @@ def _store_index(
     packed = order.folder / "new.index"
     try:
         base = chain.read_plain_index(order.base) if has_base else None
-        chain.write_index(chain.build_index(order.archive, base), packed)
+        written = bool(order.report.get("stored_bytes"))
+        build = chain.build_index_from_contents if written else chain.build_index
+        chain.write_index(build(order.archive, base), packed)
         _save(repository, where, _index_name(repository, name), packed, packed.stat().st_size, suffix=FOLDER_INDEX_SUFFIX)
     except (tarfile.TarError, StorageToolError, OSError, ValueError, RuntimeError) as exc:
         warnings.append(f"The list of files of this backup could not be stored, so the next backup is a full one: {exc}")
@@ -487,19 +590,31 @@ def _index_name(repository: dict[str, Any], name: str) -> str:
 
 
 def _store(
-    repository: dict[str, Any], set_id: str, order: orders.Order, keep: int, warnings: list[str], *, base: str | None = None
+    repository: dict[str, Any],
+    set_id: str,
+    order: orders.Order,
+    keep: int,
+    warnings: list[str],
+    *,
+    base: str | None = None,
+    written: str | None = None,
 ) -> dict[str, Any]:
     """Store the order's archive, with its index when the job is not in full mode, and remove what is beyond keep.
-    base is the backup it builds on, None for a full one."""
+    base is the backup it builds on, None for a full one; written is the name the backup was to have when the agent
+    wrote its archive to the share itself."""
     from python.srv.services.share_mount import ensure_share_mounted
 
     kind = order.mode if base is not None else chain.FULL
-    name = chain.compose(set_id, _object_time(), kind, base)
+    planned = chain.parse(written) if written else None
+    name = chain.compose(set_id, planned.time if planned else _object_time(), kind, base)
     where = file_backup_folder(repository)
-    size = order.archive.stat().st_size
     # An unmounted share would take the folder onto the server's own disk under the mount point
     ensure_share_mounted(repository)
-    _save(repository, where, name, order.archive, size)
+    if written:
+        size = _keep_written(repository, where, _partial_name(written), name, order, warnings)
+    else:
+        size = order.archive.stat().st_size
+        _save(repository, where, name, order.archive, size)
     if order.mode:
         _store_index(repository, where, name, order, base is not None, warnings)
     removed: list[str] = []
@@ -543,10 +658,14 @@ def run_file_backup(
     force_full = bool((task.get("parameters") or {}).get("force_full"))
     name = agent.get("hostname") or agent.get("id")
     mode = job_settings.backup_mode_of(settings)
+    _wait_for_device(repository, progress_callback)
+    _drop_written(repository, member["set_id"])
     with tempfile.TemporaryDirectory(prefix="abr-file-base-") as folder:
         base, index = _base_of_run(
             repository, member["set_id"], settings, Path(folder), progress_callback, force_full=force_full
         )
+        kind = mode if base is not None else chain.FULL
+        storage, planned = _storage_of_run(repository, agent, member["set_id"], kind, base)
         order = orders.open_order(
             agent_id=str(agent["id"]),
             job_id=job_id,
@@ -556,6 +675,7 @@ def run_file_backup(
             # The agent is told what this run is: the first run of an incremental job is a full
             mode="" if mode == chain.FULL else mode if base is not None else chain.FULL,
             base_index=index,
+            storage=storage,
         )
     warnings: list[str] = []
     try:
@@ -565,6 +685,14 @@ def run_file_backup(
             orders.cancel_order(order, f"The session was stopped: {exc}" if not isinstance(exc, RuntimeError) else str(exc))
             raise
         report = order.report
+        written = bool(report.get("stored_bytes"))
+        if order.storage and not written:
+            line = (
+                f"{name} could not write to the share itself, so its files took the way through this server: "
+                f"{report.get('storage_problem') or 'the agent gave no reason'}"
+            )
+            warnings.append(line)
+            _report(progress_callback, 90, line, log_level="warn", warning={"code": "share_not_reached", "message": line})
         for entry in report.get("skipped") or []:
             line = f"Skipped {entry['path']}: {entry['message']}"
             warnings.append(line)
@@ -586,10 +714,17 @@ def run_file_backup(
         _report(
             progress_callback,
             92,
-            f"Storing {_size_text(order.received_bytes)} in repository {repository.get('name')}",
+            f"Keeping the {_size_text(report['stored_bytes'])} that {name} wrote to repository {repository.get('name')}"
+            if written
+            else f"Storing {_size_text(order.received_bytes)} in repository {repository.get('name')}",
             stage="store",
         )
-        stored = _store(repository, member["set_id"], order, int(settings.get("keep") or job_settings.DEFAULT_KEEP), warnings, base=base)
+        stored = _store(repository, member["set_id"], order, int(settings.get("keep") or job_settings.DEFAULT_KEEP), warnings, base=base,
+                        written=planned if written else None)
+    except BaseException:
+        if order.storage:
+            _drop_written(repository, member["set_id"])
+        raise
     finally:
         orders.close_order(order)
     changed = "" if base is None else "changed "
@@ -617,7 +752,7 @@ def run_file_backup(
         "removed": report.get("removed", 0),
         # What the session's counters show: the files' size, and the archive's that came over the network
         "processed_bytes": report.get("bytes", 0),
-        "transferred_bytes": order.received_bytes,
+        "transferred_bytes": report.get("stored_bytes") or order.received_bytes,
         "skipped_count": report.get("skipped_count", 0),
         "warnings": warnings,
         "duration_seconds": round(time.time() - started, 3),

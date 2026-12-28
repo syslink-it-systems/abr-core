@@ -108,7 +108,10 @@ def _managed_check(repository: dict[str, Any], mountinfo: Path | None) -> dict[s
     from python.srv.services import repository_mounts
 
     point = Path(str(repository.get("path") or ""))
-    unc = "\\\\" + "\\".join(unc_parts(repository_mounts.expected_source(repository)))
+    unc = "\\\\" + "\\".join(unc_parts(repository_mounts.share_source(repository)))
+    offline = repository_mounts.device_problem(repository)
+    if offline:
+        return _check("failed", offline, share=unc, path=str(point), found=offline, managed=True, offline=offline)
     try:
         found = [mount for mount in read_mounts(mountinfo) if mount.point == point]
     except OSError as exc:
@@ -242,6 +245,8 @@ def unmounted_share_message(repository: dict[str, Any], mountinfo: Path | None =
     if not check or check.get("status") != "failed":
         return None
     name = str(repository.get("name") or repository.get("id") or "")
+    if check.get("offline"):
+        return f"The share {check['share']} of repository {name} is not reachable: {check['offline']}"
     if check.get("managed"):
         return (
             f"The share {check['share']} of repository {name} is not mounted at {check['path']}: {check['found']}. "

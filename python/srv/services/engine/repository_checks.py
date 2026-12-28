@@ -221,6 +221,50 @@ def set_smb_version(record: dict[str, Any], payload: dict[str, Any]) -> bool:
         raise api_error(422, "invalid_repository", str(exc)) from exc
 
 
+def set_device(record: dict[str, Any], payload: dict[str, Any]) -> bool:
+    """Puts a request's agent_id, the device this server reaches the share through, into a repository record; whether
+    that changed it. An empty one means this server reaches the share itself."""
+    from python.srv.services import agent_tunnel, agents, repository_mounts
+
+    given = payload.get("agent_id")
+    metadata = record.get("metadata") or {}
+    if given is None or (not str(given).strip() and not metadata.get(repository_mounts.DEVICE)):
+        return False
+    if str(record.get("type") or "") != "smb" or not repository_mounts.is_managed(record):
+        raise api_error(
+            422,
+            "invalid_repository",
+            "agent_id is only for smb repositories this server mounts itself: give address, username and password, not path",
+        )
+    device = str(given).strip()
+    if device:
+        agent = agents.get_agent(device)
+        if not agent.get("reaches_network"):
+            raise api_error(422, "device_too_old", agent_tunnel.offline_message(agent["id"]), agent_id=agent["id"])
+        device = agent["id"]
+    if device == str(metadata.get(repository_mounts.DEVICE) or ""):
+        return False
+    record["metadata"] = {**metadata, repository_mounts.DEVICE: device or None, repository_mounts.DEVICE_PORT: None}
+    return True
+
+
+def _refuse_device_with_path(payload: dict[str, Any]) -> None:
+    if str(payload.get("agent_id") or "").strip():
+        set_device({"type": payload.get("type") or "smb", "metadata": {}}, payload)
+
+
+def refuse_host_account_through_device(record: dict[str, Any]) -> None:
+    from python.srv.services import repository_mounts
+
+    if repository_mounts.device_of(record) and session_lock.in_lock_mode(record):
+        raise api_error(
+            422,
+            "invalid_repository",
+            "A repository reached through a device takes no host account: locking sessions needs a share this server "
+            "reaches itself",
+        )
+
+
 def _ensure_mountable_share(server: str | None, share: str | None, username: str | None, password: str | None) -> None:
     common._ensure(
         bool(server) and bool(share),
@@ -459,6 +503,7 @@ def test_smb_connection(payload: dict[str, Any]) -> dict[str, Any]:
             str(payload.get("name") or "").strip(), server, share, payload.get("username"), payload.get("password"),
             payload=payload,
         )
+    _refuse_device_with_path(payload)
     _ensure_appliance_folder("smb", path)
     _ensure_smb_repository_share(server, share, payload.get("username"), payload.get("password"))
     record = {
@@ -498,7 +543,9 @@ def _test_mounted_smb_share(
         "metadata": {"server": server, "share": share, "username": username, "password": password, "managed_mount": True},
     }
     set_smb_version(probe, payload or {})
+    set_device(probe, payload or {})
     session_lock.apply_host_account(probe, payload or {})
+    refuse_host_account_through_device(probe)
     mounted = repository_mounts.mount(probe, trial=True)
     try:
         checked = {**probe, "path": str(mounted.get("mount_point") or repository_mounts.mount_point(probe_id, trial=True))}
@@ -557,6 +604,7 @@ def _repository_connection_identity(record: dict[str, Any]) -> tuple[str, ...]:
         str(metadata.get("password") or ""),
         str(metadata.get("host_username") or ""),
         str(metadata.get("host_password") or ""),
+        str(metadata.get("via_agent_id") or ""),
         smb_version(record),
     )
 

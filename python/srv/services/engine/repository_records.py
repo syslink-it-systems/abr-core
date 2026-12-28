@@ -28,7 +28,7 @@ from python.srv.core.storage_tool import (
     sanitize_s3_config,
 )
 from python.srv.core.utils import utc_now
-from python.srv.services import session_lock
+from python.srv.services import agent_tunnel, session_lock
 from python.srv.services.api_errors import ApiError, api_error
 from python.srv.services.engine import common, job_records, point_records
 from python.srv.services.engine.common import MAX_LONG_TEXT_LENGTH, MAX_TEXT_LENGTH
@@ -39,6 +39,7 @@ from python.srv.services.engine.constants import (
     MAX_IMMUTABILITY_RETENTION_DAYS,
     PRODUCT_STORAGE_MODE,
 )
+from python.srv.services.repository_mounts import device_of, device_problem
 from python.srv.services.share_mount import (
     SMB_FILESYSTEMS,
     mount_holding,
@@ -153,6 +154,11 @@ def normalize_repository_record(record: dict[str, Any]) -> dict[str, Any]:
     item["session_lock"] = session_lock.protection_view(item)
     if metadata.get("description") is not None:
         item["description"] = metadata.get("description")
+    device = device_of(item)
+    if device:
+        item["via_agent"] = {
+            "id": device, "name": agent_tunnel.agent_name(device), "connected": agent_tunnel.is_connected(device)
+        }
     item["default"] = bool(metadata.get(DEFAULT_REPOSITORY_MARK))
     item["initial"] = is_initial_repository_metadata(metadata)
     item["support_hyperv"] = bool(metadata.get("support_hyperv"))
@@ -202,7 +208,9 @@ def normalize_repository_record(record: dict[str, Any]) -> dict[str, Any]:
         storage["used_bytes"] = catalog["used_bytes"]
     else:
         path_value = str(item.get("path") or "").strip()
-        if path_value and is_file_repository(item):
+        # Behind a device that is away, any look at the folder would wait for the lost connection
+        reachable = device_problem(item) is None
+        if path_value and reachable and is_file_repository(item):
             permissions = _local_path_permissions(Path(path_value))
             storage["permissions"] = permissions
             warnings.extend(
@@ -210,6 +218,8 @@ def normalize_repository_record(record: dict[str, Any]) -> dict[str, Any]:
             )
         if path_value:
             try:
+                if not reachable:
+                    raise OSError("the device is away")
                 usage = shutil.disk_usage(path_value)
                 storage.update(
                     {

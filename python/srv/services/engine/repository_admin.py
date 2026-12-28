@@ -68,9 +68,19 @@ def _create_managed_smb_repository(
             raise api_error(409, "repository_name_exists", "Repository name already exists", name=name)
     record_id = str(uuid4())
     repository_mounts.mount_arguments(record_id, str(server), str(share), str(username), str(password))
-    probe = {"id": record_id, "name": name, "type": "smb", "metadata": {"server": server, "share": share, "username": username, "password": password}}
+    probe = {
+        "id": record_id,
+        "name": name,
+        "type": "smb",
+        "metadata": {
+            "server": server, "share": share, "username": username, "password": password, repository_mounts.MANAGED_MARK: True
+        },
+    }
     repository_checks.set_smb_version(probe, payload)
-    session_lock.apply_host_account(common._json_clone(probe), payload)
+    repository_checks.set_device(probe, payload)
+    with_host_account = common._json_clone(probe)
+    session_lock.apply_host_account(with_host_account, payload)
+    repository_checks.refuse_host_account_through_device(with_host_account)
     refuse_unstorable_repository_secrets(probe, None)
     repository_mounts.mount(probe)
     try:
@@ -84,7 +94,11 @@ def _create_managed_smb_repository(
             repository_mounts.mount(probe)
         return create_repository_record(
             {**payload, "path": repository_mounts.mount_point(record_id), "server": server, "share": share},
-            metadata_flags={repository_mounts.MANAGED_MARK: True},
+            metadata_flags={
+                key: probe["metadata"][key]
+                for key in (repository_mounts.MANAGED_MARK, repository_mounts.DEVICE, repository_mounts.DEVICE_PORT)
+                if probe["metadata"].get(key)
+            },
             record_id=record_id,
         )
     except BaseException:
@@ -121,6 +135,8 @@ def create_repository_record(
         path = address
     if repo_type == "smb" and not path and record_id is None and not (metadata_flags or {}).get("support_hyperv"):
         return _create_managed_smb_repository(payload, name=name, server=server, share=share, username=username, password=password)
+    if not (metadata_flags or {}).get("managed_mount"):
+        repository_checks._refuse_device_with_path({**payload, "type": repo_type})
     if is_file_repository({"type": repo_type}):
         repository_checks._ensure_appliance_folder(repo_type, path or "")
         local_path = Path(path)
@@ -410,8 +426,11 @@ def edit_repository_record(record_id: str, payload: dict[str, Any]) -> dict[str,
                 )
     if repository_checks.set_smb_version(updated, payload):
         changed = True
+    if repository_checks.set_device(updated, payload):
+        changed = True
     if session_lock.apply_host_account(updated, payload):
         changed = True
+    repository_checks.refuse_host_account_through_device(updated)
     common._ensure(changed, 422, "invalid_repository", "repo edit requires at least one editable option")
     refuse_unstorable_repository_secrets(updated, record)
     repository_mounts.apply_change(record, updated)

@@ -20,6 +20,7 @@ from python.srv.core.mongo_db_wrapper import REPOSITORIES, catalog_records
 from python.srv.core.server_defaults import env_int
 from python.srv.core.smb_version import SMB2, SMB3, smb_version
 from python.srv.core.utils import utc_now
+from python.srv.services import agent_tunnel
 from python.srv.services.api_errors import ApiError, api_error
 from python.srv.services.share_mount import (
     SMB_FILESYSTEMS,
@@ -94,7 +95,15 @@ def account_and_domain(username: str) -> tuple[str, str]:
 
 
 def mount_arguments(
-    repository_id: str, server: str, share: str, username: str, password: str, *, trial: bool = False, version: str = SMB3
+    repository_id: str,
+    server: str,
+    share: str,
+    username: str,
+    password: str,
+    *,
+    trial: bool = False,
+    version: str = SMB3,
+    port: int | None = None,
 ) -> dict[str, Any]:
     share_name, subfolder = share_and_subfolder(share)
     user, domain = account_and_domain(username)
@@ -113,6 +122,10 @@ def mount_arguments(
         arguments["trial"] = True
     if version == SMB2:
         arguments["smb_version"] = SMB2
+    if port is not None:
+        # Through a device: the port of this machine that leads to the file server in the device's network. The mount
+        # names this machine too, because the kernel looks the name up again whenever it reconnects.
+        arguments.update(server=agent_tunnel.LOOPBACK, port=port)
     return arguments
 
 
@@ -133,6 +146,10 @@ def call(operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 MANAGED_MARK = "managed_mount"
+# The device (Windows agent) through which this server reaches the share, and the port of this machine its mount uses
+DEVICE = "via_agent_id"
+DEVICE_PORT = "via_port"
+SMB_PORT = 445
 RETRY_PAUSES_SECONDS = (30, 60, 120, 300, 600, 900)
 SAMPLE_POINTS = 5
 STATE: dict[str, dict[str, Any]] = {}
@@ -149,16 +166,76 @@ def is_managed(record: dict[str, Any] | None) -> bool:
     return isinstance(record, dict) and str(record.get("type") or "").lower() == "smb" and bool(_metadata(record).get(MANAGED_MARK))
 
 
+def device_of(record: dict[str, Any] | None) -> str | None:
+    """The ID of the device whose network a repository's share is in; None for a share this server reaches itself."""
+    return str(_metadata(record).get(DEVICE) or "") or None if is_managed(record) else None
+
+
+def device_problem(record: dict[str, Any] | None) -> str | None:
+    """Why a repository behind a device cannot be reached right now: its device is away. While it is, no file of the
+    repository may be touched, which would wait for the lost connection."""
+    device = device_of(record)
+    return agent_tunnel.offline_message(device) if device and not agent_tunnel.is_connected(device) else None
+
+
+def _source(record: dict[str, Any], server: str) -> str:
+    share, subfolder = share_and_subfolder(str(_metadata(record).get("share") or ""))
+    return "/".join(["/", server, share, *([subfolder] if subfolder else [])])
+
+
+def share_source(record: dict[str, Any]) -> str:
+    """The share, as //server/share/folder."""
+    return _source(record, str(_metadata(record).get("server") or "").strip())
+
+
 def expected_source(record: dict[str, Any]) -> str:
+    """What the mount of the share names: the share, or for one behind a device the same on this machine."""
+    return _source(record, agent_tunnel.LOOPBACK) if device_of(record) else share_source(record)
+
+
+def _device_port(record: dict[str, Any]) -> int | None:
+    """The port of this machine that leads to the share's file server, kept in the record; None without a device."""
+    device = device_of(record)
+    if device is None:
+        return None
     metadata = _metadata(record)
-    share, subfolder = share_and_subfolder(str(metadata.get("share") or ""))
-    return "/".join(["/", str(metadata.get("server") or "").strip(), share, *([subfolder] if subfolder else [])])
+    server = str(metadata.get("server") or "").strip()
+    port = agent_tunnel.local_port(device, server, SMB_PORT, preferred=metadata.get(DEVICE_PORT))
+    record["metadata"] = {**metadata, DEVICE_PORT: port}
+    return port
+
+
+def _reach_through_device(record: dict[str, Any]) -> None:
+    """Prove that the device reaches the file server, for a reason that says more than a failed mount's."""
+    device = str(device_of(record))
+    agent_tunnel.wait_if_brief(device)
+    agent_tunnel.require_connected(device)
+    server = str(_metadata(record).get("server") or "").strip()
+    try:
+        agent_tunnel.reach(device, server, SMB_PORT)
+    except agent_tunnel.AgentRequestError as exc:
+        raise api_error(
+            422,
+            "share_not_reached",
+            f"{agent_tunnel.agent_name(device)} does not reach the file server {server} on port {SMB_PORT}: {exc}",
+            agent_id=device,
+        ) from None
 
 
 def current_mount(record: dict[str, Any], *, trial: bool = False) -> Mount | None:
     point = Path(mount_point(str(record.get("id") or ""), trial=trial))
     found = [mount for mount in read_mounts() if mount.point == point]
     return found[-1] if found else None
+
+
+def _keep_port(record: dict[str, Any]) -> None:
+    """Put the port a repository was mounted with into the catalog, where a restarted server finds it."""
+    from python.srv.core.mongo_db_wrapper import persist_repository
+
+    port = _metadata(record).get(DEVICE_PORT)
+    for stored in catalog_records(REPOSITORIES):
+        if str(stored.get("id") or "") == str(record.get("id") or "") and _metadata(stored).get(DEVICE_PORT) != port:
+            persist_repository({**stored, "metadata": {**_metadata(stored), DEVICE_PORT: port}})
 
 
 def _same_source(mount: Mount, record: dict[str, Any]) -> bool:
@@ -233,12 +310,21 @@ def _broker_error(record: dict[str, Any], exc: Exception, action: str) -> ApiErr
             "Check systemctl status altastor-backup-mounts.socket",
         )
     assert isinstance(exc, broker_client.BrokerRefused)
+    device = device_of(record)
+    if device:
+        # The mount names this machine, where the way to the share begins; the operator knows the share by its own name
+        exc.message = (
+            exc.message.replace(expected_source(record), share_source(record)) + f" (through {agent_tunnel.agent_name(device)})"
+        )
     if exc.code == "busy":
         return api_error(409, "repository_share_busy", f"The share of repository {name} is in use, so it is not {action}: {exc.message}")
     return api_error(422, "share_mount_failed", f"The share of repository {name} could not be {action}: {exc.message}")
 
 
 def mount(record: dict[str, Any], *, trial: bool = False) -> dict[str, Any]:
+    port = _device_port(record)
+    if port is not None:
+        _reach_through_device(record)
     metadata = _metadata(record)
     arguments = mount_arguments(
         str(record.get("id") or ""),
@@ -248,6 +334,7 @@ def mount(record: dict[str, Any], *, trial: bool = False) -> dict[str, Any]:
         _password(record),
         trial=trial,
         version=smb_version(record),
+        port=port,
     )
     try:
         return call("mount", arguments)
@@ -267,8 +354,19 @@ def unmount(record: dict[str, Any], *, trial: bool = False) -> dict[str, Any]:
 
 def ensure_mounted(record: dict[str, Any]) -> None:
     record_id = str(record.get("id") or "")
+    device = device_of(record)
+    if device:
+        # Outside the lock, so that a device that is away holds up no other share
+        agent_tunnel.wait_if_brief(device)
     with LOCK:
-        if is_mounted(record):
+        stored_port = _metadata(record).get(DEVICE_PORT)
+        same_way = _device_port(record) == stored_port
+        if device:
+            offline = device_problem(record)
+            if offline:
+                _note(record_id, offline)
+                raise api_error(409, "device_offline", offline, agent_id=device)
+        if same_way and is_mounted(record):
             _note(record_id, None)
             return
         _attempt_started(record_id)
@@ -276,6 +374,8 @@ def ensure_mounted(record: dict[str, Any]) -> None:
             if current_mount(record) is not None:
                 unmount(record)
             mount(record)
+            if device:
+                _keep_port(record)
         except ApiError as exc:
             _note(record_id, exc.message)
             if exc.code != "repository_share_busy":
@@ -298,7 +398,7 @@ def refuse_path_edit(record: dict[str, Any], payload: dict[str, Any]) -> None:
 
 def _mount_fields(record: dict[str, Any]) -> tuple[str, ...]:
     metadata = _metadata(record)
-    return (*(str(metadata.get(name) or "") for name in ("server", "share", "username", "password")), smb_version(record))
+    return (*(str(metadata.get(name) or "") for name in ("server", "share", "username", "password", DEVICE)), smb_version(record))
 
 
 def _relative_point_files(record: dict[str, Any]) -> list[Path]:
@@ -403,8 +503,25 @@ def mount_all_once() -> dict[str, str]:
                 logger.info("Mounted the share of repository %s at %s", record.get("name"), record.get("path"))
         except ApiError as exc:
             failures[str(record.get("id") or "")] = exc.message
-            logger.warning("The share of repository %s is not mounted: %s", record.get("name"), exc.message)
+            # A device that is switched off is nothing unusual, and its return mounts the share
+            logger.log(
+                logging.INFO if exc.code == "device_offline" else logging.WARNING,
+                "The share of repository %s is not mounted: %s",
+                record.get("name"),
+                exc.message,
+            )
     return failures
+
+
+def mount_through(agent_id: str) -> None:
+    """Mount what lies behind a device that has just connected."""
+    for record in _managed_records():
+        if device_of(record) != agent_id:
+            continue
+        try:
+            ensure_mounted(record)
+        except ApiError as exc:
+            logger.warning("The share of repository %s is not mounted: %s", record.get("name"), exc.message)
 
 
 def _keep_mounting(sleep: Any = time.sleep) -> None:
@@ -462,9 +579,16 @@ def share_lost_message(repository: dict[str, Any] | None) -> str | None:
     if not isinstance(repository, dict) or str(repository.get("type") or "").lower() != "smb":
         return None
     server = str(_metadata(repository).get("server") or "").strip()
+    name = repository.get("name") or repository.get("id")
+    device = device_of(repository)
+    if device:
+        try:
+            _reach_through_device(repository)
+        except ApiError as exc:
+            return f"Writing to repository {name!r} at {repository.get('path')} failed: {exc.message}"
+        return None
     if not server or server_answers(server):
         return None
-    name = repository.get("name") or repository.get("id")
     return (
         f"Writing to repository {name!r} at {repository.get('path')} failed because the server {server} of its share stopped "
         f"answering (port {' or '.join(str(port) for port in SMB_PORTS)}). The write reported no space left, which is how the "

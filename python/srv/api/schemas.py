@@ -814,6 +814,12 @@ class RepositorySessionLockDTO(_LenientModel):
     )
 
 
+class RepositoryDeviceDTO(_LenientModel):
+    id: str
+    name: str
+    connected: bool = Field(description="false while the device is off or without internet; the repository is unavailable then")
+
+
 class RepositoryDTO(_LenientModel):
     id: str
     name: str
@@ -851,6 +857,10 @@ class RepositoryDTO(_LenientModel):
     host_username: DocStrOrNull = Field(default=None, description="smb: the host account, when the repository has one")
     smb_version: DocStrOrNull = Field(
         default=None, description="smb: 3 (SMB 3, encrypted) or 2 (SMB 2, not encrypted); absent for other repositories"
+    )
+    via_agent: RepositoryDeviceDTO | None = Field(
+        default=None,
+        description="smb: the device (Windows agent) through which this server reaches the share, when it does not itself",
     )
     session_lock: RepositorySessionLockDTO | None = Field(
         default=None,
@@ -1388,6 +1398,11 @@ REPOSITORY_SMB_VERSION = (
     "smb: 3 (the default) opens the share with SMB 3.0 or later, always encrypted. 2 is for file servers too old for that: "
     "SMB 2 is signed but not encrypted, so the backups cross the network readable; it is never used unless given"
 )
+REPOSITORY_AGENT_ID = (
+    "smb this server mounts itself: the ID of a device (Windows agent 1.5.0 or later, see /agents) in the network of the "
+    "file server. This server then reaches the share through that device, as when it is on the internet and the file "
+    "server is not; the server of the share is named as the device knows it. An empty string goes back to the direct way"
+)
 REPOSITORY_HOST_PASSWORD = (
     "smb: the password of the host account; required with it. It is stored encrypted and never returned"
 )
@@ -1405,6 +1420,7 @@ class CreateRepositoryRequest(_LenientModel):
     host_username: LaxStr | None = Field(default=None, description=REPOSITORY_HOST_USERNAME)
     host_password: LaxStr | None = Field(default=None, description=REPOSITORY_HOST_PASSWORD)
     smb_version: LaxStr | None = Field(default=None, description=REPOSITORY_SMB_VERSION)
+    agent_id: LaxStr | None = Field(default=None, description=REPOSITORY_AGENT_ID)
     description: LaxStr | None = Field(default=None, description="Free text in any script, one line without control characters")
     s3: Annotated[SkipValidation[S3Request] | None, _checked_booleans(S3Request)] = None
     bucket: LaxStr | None = None
@@ -1445,6 +1461,7 @@ class UpdateRepositoryRequest(_LenientModel):
     host_username: LaxStr | None = Field(default=None, description=REPOSITORY_HOST_USERNAME)
     host_password: LaxStr | None = Field(default=None, description=REPOSITORY_HOST_PASSWORD)
     smb_version: LaxStr | None = Field(default=None, description=REPOSITORY_SMB_VERSION)
+    agent_id: LaxStr | None = Field(default=None, description=REPOSITORY_AGENT_ID)
     description: LaxStr | None = Field(default=None, description="Free text in any script, one line without control characters")
     s3: Annotated[SkipValidation[S3Request] | None, _checked_booleans(S3Request)] = None
     bucket: LaxStr | None = None

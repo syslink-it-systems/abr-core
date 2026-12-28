@@ -38,7 +38,7 @@ from python.srv.core.mongo_db_wrapper import (
     persist_agent_token,
 )
 from python.srv.core.storage_tool import APP_ROOT, REPO_ROOT
-from python.srv.services import agent_trust
+from python.srv.services import agent_trust, agent_tunnel
 from python.srv.services.api_errors import api_error
 
 INVENTORY_TYPE = "windows-agent"
@@ -312,6 +312,8 @@ def agent_view(record: dict[str, Any], *, now: datetime | None = None) -> dict[s
         "last_seen_at": record.get("last_seen_at"),
         "status": "online" if online else "offline",
         "follows_certificate": agent_trust.follows(record),
+        "connected": agent_tunnel.is_connected(record["id"]),
+        "reaches_network": agent_tunnel.supports_channel(record),
     }
 
 
@@ -330,12 +332,29 @@ def get_agent(agent_id: str) -> dict[str, Any]:
     return agent_view(record)
 
 
+def _repositories_through(agent_id: str) -> list[str]:
+    from python.srv.core.mongo_db_wrapper import REPOSITORIES, catalog_records
+    from python.srv.services.repository_mounts import device_of
+
+    return sorted(str(record.get("name")) for record in catalog_records(REPOSITORIES) if device_of(record) == agent_id)
+
+
 def remove_agent(agent_id: str) -> dict[str, Any]:
     """Forgets an agent: its key stops working, and the machine must sign up again with a new token."""
     with CATALOG_LOCK:
         if agent_id not in AGENTS:
             raise api_error(404, "agent_not_found", f"Agent {agent_id} not found.", id=agent_id)
+        used_by = _repositories_through(agent_id)
+        if used_by:
+            raise api_error(
+                409,
+                "agent_in_use",
+                f"This server reaches the repository {', '.join(used_by)} through {AGENTS[agent_id].get('hostname')}: "
+                "choose another device in the settings of the repository, or remove it, first.",
+                repositories=used_by,
+            )
         delete_agent(agent_id)
+    agent_tunnel.disconnect(agent_id)
     agent_trust.sync_renewal_hold()
     return {"id": agent_id, "removed": True}
 
