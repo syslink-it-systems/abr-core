@@ -13,7 +13,8 @@ itself to the server's one HTTPS port:
   bytes of a TCP connection the agent made in its network.
 
 local_port() ties the two together: it gives a port of 127.0.0.1 that leads to an address in an agent's network, for
-whatever speaks TCP, like the kernel's SMB client. The port stays the same while the server runs, also while the
+whatever speaks TCP, like the kernel's SMB client. proxy_port() gives one with an HTTP proxy, for clients that take a
+proxy and need the address's own name. The port stays the same while the server runs, also while the
 agent is away: connections to it are then closed at once, and work again when the agent is back.
 
 Everything here runs in the server's event loop; the functions for the rest of the server are called from its threads.
@@ -28,7 +29,8 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable, Coroutine
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
@@ -54,6 +56,10 @@ BRIEF_SECONDS = 120.0
 RECONNECT_SECONDS = 45.0
 CLOSE_UNAUTHORIZED = 4401
 CLOSE_REPLACED = 4409
+
+
+# What a tunnel ends with when one of its ends has gone, or speaks no HTTP to the proxy
+ENDS_OF_A_TUNNEL = (OSError, WebSocketDisconnect, RuntimeError, ValueError, asyncio.LimitOverrunError)
 
 
 class AgentRequestError(RuntimeError):
@@ -98,6 +104,15 @@ _STARTED = -1e9
 _ON_CONNECT: list[Callable[[str], None]] = []
 
 
+def _no_agents(*_: Any) -> Any:
+    raise api_error(401, "agent_unauthorized", "This server knows no agents yet.")
+
+
+# The agents' records by ID, and the check of an agent's key (know_agents)
+_FIND_AGENT: Callable[[str], dict[str, Any] | None] = lambda _agent_id: None
+_AUTHENTICATE: Callable[[Any, Any], dict[str, Any]] = _no_agents
+
+
 def on_connect(callback: Callable[[str], None]) -> None:
     if callback not in _ON_CONNECT:
         _ON_CONNECT.append(callback)
@@ -139,20 +154,41 @@ def _call(coroutine: Any, seconds: float) -> Any:
 # ------------------------------------------------------------------ devices --
 
 
-def agent_name(agent_id: str) -> str:
-    from python.srv.core.mongo_db_wrapper import AGENTS
+def know_agents(
+    find: Callable[[str], dict[str, Any] | None], authenticate: Callable[[Any, Any], dict[str, Any]]
+) -> None:
+    """Called by the service that keeps the agents, which this module does not import: what stores and mounts
+    repositories uses this module, and that service uses them."""
+    global _FIND_AGENT, _AUTHENTICATE
+    _FIND_AGENT, _AUTHENTICATE = find, authenticate
 
-    return str((AGENTS.get(agent_id) or {}).get("hostname") or agent_id)
+
+def agent_name(agent_id: str) -> str:
+    return str((_FIND_AGENT(agent_id) or {}).get("hostname") or agent_id)
+
+
+def network_device(agent_id: Any) -> str:
+    """The ID of an agent a request names as the device into a network; refused when there is none or it is too old."""
+    device = str(agent_id or "").strip()
+    record = _FIND_AGENT(device)
+    if record is None:
+        raise api_error(404, "agent_not_found", f"Agent {device} not found.", id=device)
+    if not supports_channel(record):
+        raise api_error(422, "device_too_old", offline_message(device), agent_id=device)
+    return device
 
 
 def is_connected(agent_id: str) -> bool:
     return agent_id in _CHANNELS
 
 
-def offline_message(agent_id: str) -> str:
-    from python.srv.core.mongo_db_wrapper import AGENTS
+def device_view(agent_id: str) -> dict[str, Any]:
+    """A device as the records of what this server reaches through it show it."""
+    return {"id": agent_id, "name": agent_name(agent_id), "connected": is_connected(agent_id)}
 
-    record = AGENTS.get(agent_id)
+
+def offline_message(agent_id: str) -> str:
+    record = _FIND_AGENT(agent_id)
     if not isinstance(record, dict):
         return "The device that reaches this network is no longer in the inventory; choose another one"
     name = agent_name(agent_id)
@@ -198,10 +234,13 @@ def wait_connected(agent_id: str, seconds: float, *, step: float = 1.0, on_wait:
     return True
 
 
+def _is_brief(agent_id: str) -> bool:
+    return time.monotonic() - max(_LEFT.get(agent_id, 0.0), _STARTED) < BRIEF_SECONDS
+
+
 def wait_if_brief(agent_id: str) -> None:
     """Give a device that was connected a moment ago, or a server that has just started, the time to connect again."""
-    now = time.monotonic()
-    if not is_connected(agent_id) and now - max(_LEFT.get(agent_id, 0.0), _STARTED) < BRIEF_SECONDS:
+    if not is_connected(agent_id) and _is_brief(agent_id):
         wait_connected(agent_id, RECONNECT_SECONDS)
 
 
@@ -269,17 +308,17 @@ async def _from_agent(socket: WebSocket, writer: asyncio.StreamWriter) -> None:
             await writer.drain()
 
 
-async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, socket: WebSocket) -> None:
+async def _pump(to_agent: Coroutine[Any, Any, None], from_agent: Coroutine[Any, Any, None]) -> None:
     """Carry bytes both ways until either end closes."""
-    up = asyncio.create_task(_to_agent(reader, socket))
-    down = asyncio.create_task(_from_agent(socket, writer))
+    up = asyncio.create_task(to_agent)
+    down = asyncio.create_task(from_agent)
     try:
         await asyncio.wait({up, down}, return_when=asyncio.FIRST_COMPLETED)
     finally:
         for task in (up, down):
             task.cancel()
         for result in await asyncio.gather(up, down, return_exceptions=True):
-            if isinstance(result, Exception) and not isinstance(result, (OSError, WebSocketDisconnect, RuntimeError)):
+            if isinstance(result, Exception) and not isinstance(result, ENDS_OF_A_TUNNEL):
                 logger.warning("A tunnel to a device's network ended with %r", result)
 
 
@@ -297,7 +336,7 @@ async def _serve_connection(
     ended: asyncio.Future | None = None
     try:
         socket, ended = await _connect(agent_id, host, port)
-        await _pump(reader, writer, socket)
+        await _pump(_to_agent(reader, socket), _from_agent(socket, writer))
     except (ApiError, AgentRequestError) as exc:
         logger.info("%s:%s in the network of %s was not reached: %s", host, port, agent_name(agent_id),
                     exc.message if isinstance(exc, ApiError) else exc)
@@ -307,14 +346,14 @@ async def _serve_connection(
             ended.set_result(None)
 
 
-async def _listen(agent_id: str, host: str, port: int, preferred: int | None) -> int:
-    key = (agent_id, host.lower(), port)
+async def _listen(
+    key: tuple[str, str, int],
+    accepted: Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]],
+    preferred: int | None,
+) -> int:
     existing = _LISTENERS.get(key)
     if existing is not None:
         return existing.local_port
-
-    async def accepted(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        await _serve_connection(agent_id, host, port, reader, writer)
 
     try:
         server = await asyncio.start_server(accepted, LOOPBACK, preferred or 0)
@@ -326,14 +365,133 @@ async def _listen(agent_id: str, host: str, port: int, preferred: int | None) ->
         server.close()
         return _LISTENERS[key].local_port
     local = int(server.sockets[0].getsockname()[1])
-    _LISTENERS[key] = Listener(agent_id, host, port, local, server)
+    _LISTENERS[key] = Listener(*key, local, server)
     return local
+
+
+async def _listen_for(agent_id: str, host: str, port: int, preferred: int | None) -> int:
+    async def accepted(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await _serve_connection(agent_id, host, port, reader, writer)
+
+    return await _listen((agent_id, host.lower(), port), accepted, preferred)
 
 
 def local_port(agent_id: str, host: str, port: int, *, preferred: int | None = None) -> int:
     """The port of 127.0.0.1 that leads to host:port in the agent's network: preferred, when it is free, for one that
     is to stay the same over a restart of the server."""
-    return _call(_listen(agent_id, host, int(port), preferred), 30)
+    return _call(_listen_for(agent_id, host, int(port), preferred), 30)
+
+
+# -------------------------------------------------------------------- proxy --
+
+
+async def _head(reader: asyncio.StreamReader) -> tuple[str, str, str, list[bytes]] | None:
+    """The method, target, version and header lines of an HTTP request; None when the client has gone."""
+    try:
+        head = await reader.readuntil(b"\r\n\r\n")
+    except asyncio.IncompleteReadError:
+        return None
+    request, *headers = head[:-4].split(b"\r\n")
+    method, target, version = request.decode("ascii").split(" ")
+    return method, target, version, headers
+
+
+def _host_and_port(target: str, default: int | None = None) -> tuple[str, int]:
+    parts = urlsplit(target if "://" in target else f"//{target}")
+    port = parts.port or default
+    if not parts.hostname or not port:
+        raise ValueError(f"{target} names no host and port")
+    return parts.hostname, port
+
+
+async def _refuse(writer: asyncio.StreamWriter, status: int, reason: str) -> None:
+    # The reason in the status line, which is what clients quote
+    line = " ".join(str(reason).split())[:500].encode("latin-1", "replace")
+    writer.write(b"HTTP/1.1 %d %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" % (status, line))
+    await writer.drain()
+
+
+async def _forward_requests(
+    first: tuple[str, str, str, list[bytes]], reader: asyncio.StreamReader, socket: WebSocket
+) -> None:
+    """Carry the requests of a client that speaks plain HTTP to the proxy (WinRM on port 5985), naming only the path as
+    the server behind it expects."""
+    request: tuple[str, str, str, list[bytes]] | None = first
+    while request is not None:
+        method, target, version, headers = request
+        parts = urlsplit(target)
+        path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        kept = [line for line in headers if not line.lower().startswith(b"proxy-")]
+        await socket.send_bytes(b"\r\n".join([f"{method} {path} {version}".encode("ascii"), *kept]) + b"\r\n\r\n")
+        lengths = [int(line.split(b":", 1)[1]) for line in kept if line.lower().startswith(b"content-length:")]
+        left = lengths[0] if lengths else 0
+        while left > 0:
+            data = await reader.read(min(CHUNK_BYTES, left))
+            if not data:
+                return
+            await socket.send_bytes(data)
+            left -= len(data)
+        request = await _head(reader)
+
+
+async def _serve_proxy(agent_id: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """One connection to an agent's proxy: CONNECT, or requests in plain HTTP to one server."""
+    ended: asyncio.Future | None = None
+    try:
+        try:
+            async with asyncio.timeout(HELLO_SECONDS):
+                request = await _head(reader)
+            if request is None:
+                return
+            connects = request[0].upper() == "CONNECT"
+            if not connects and not request[1].lower().startswith("http://"):
+                raise ValueError("the proxy takes CONNECT and http:// addresses")
+            host, port = _host_and_port(request[1], None if connects else 80)
+        except (ValueError, asyncio.LimitOverrunError, TimeoutError) as exc:
+            await _refuse(writer, 400, f"Bad request: {exc}")
+            return
+        try:
+            await _back_from_interruption(agent_id)
+            socket, ended = await _connect(agent_id, host, port)
+        except (ApiError, AgentRequestError) as exc:
+            reason = exc.message if isinstance(exc, ApiError) else f"{agent_name(agent_id)}: {exc}"
+            logger.info("%s:%s in the network of %s was not reached: %s", host, port, agent_name(agent_id), reason)
+            await _refuse(writer, 502, reason)
+            return
+        if connects:
+            writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            await writer.drain()
+            await _pump(_to_agent(reader, socket), _from_agent(socket, writer))
+        else:
+            await _pump(_forward_requests(request, reader, socket), _from_agent(socket, writer))
+    except OSError:
+        pass  # the client has gone
+    finally:
+        await _close_writer(writer)
+        if ended is not None and not ended.done():
+            ended.set_result(None)
+
+
+async def _back_from_interruption(agent_id: str) -> None:
+    """Give a device whose channel ended a moment ago the time to open it again."""
+    deadline = time.monotonic() + RECONNECT_SECONDS
+    while not is_connected(agent_id) and _is_brief(agent_id) and time.monotonic() < deadline:
+        await asyncio.sleep(0.5)
+
+
+async def _listen_as_proxy(agent_id: str) -> int:
+    key = (agent_id, "", 0)
+
+    async def accepted(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await _serve_proxy(agent_id, reader, writer)
+
+    return await _listen(key, accepted, None)
+
+
+def proxy_port(agent_id: str) -> int:
+    """The port of 127.0.0.1 with an HTTP proxy into the agent's network, for whatever takes a proxy: it reaches any
+    address there under its own name, which certificates and sign-ins go by."""
+    return _call(_listen_as_proxy(agent_id), 30)
 
 
 async def _reach(agent_id: str, host: str, port: int) -> None:
@@ -368,14 +526,12 @@ async def _hello(socket: WebSocket) -> dict[str, Any] | None:
     """The first message of a connection, with the agent's ID and key; None when it is not that."""
     from starlette.concurrency import run_in_threadpool
 
-    from python.srv.services import agents
-
     try:
         text = await asyncio.wait_for(socket.receive_text(), HELLO_SECONDS)
         hello = json.loads(text)
         if not isinstance(hello, dict):
             raise ValueError("not an object")
-        record = await run_in_threadpool(agents.authenticate, hello.get("agent_id"), hello.get("agent_key"))
+        record = await run_in_threadpool(_AUTHENTICATE, hello.get("agent_id"), hello.get("agent_key"))
     except (TimeoutError, ValueError, KeyError, ApiError):
         with contextlib.suppress(RuntimeError, WebSocketDisconnect):
             await socket.close(CLOSE_UNAUTHORIZED, "Unknown agent or wrong agent key")

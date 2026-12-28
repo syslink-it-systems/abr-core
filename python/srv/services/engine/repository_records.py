@@ -39,7 +39,7 @@ from python.srv.services.engine.constants import (
     MAX_IMMUTABILITY_RETENTION_DAYS,
     PRODUCT_STORAGE_MODE,
 )
-from python.srv.services.repository_mounts import device_of, device_problem
+from python.srv.services.managed_shares import device_of, device_problem
 from python.srv.services.share_mount import (
     SMB_FILESYSTEMS,
     mount_holding,
@@ -156,9 +156,7 @@ def normalize_repository_record(record: dict[str, Any]) -> dict[str, Any]:
         item["description"] = metadata.get("description")
     device = device_of(item)
     if device:
-        item["via_agent"] = {
-            "id": device, "name": agent_tunnel.agent_name(device), "connected": agent_tunnel.is_connected(device)
-        }
+        item["via_agent"] = agent_tunnel.device_view(device)
     item["default"] = bool(metadata.get(DEFAULT_REPOSITORY_MARK))
     item["initial"] = is_initial_repository_metadata(metadata)
     item["support_hyperv"] = bool(metadata.get("support_hyperv"))

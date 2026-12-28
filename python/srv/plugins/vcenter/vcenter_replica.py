@@ -12,6 +12,7 @@ from typing import Any, TypeVar
 
 from pyVmomi import vim, vmodl
 
+from ...core import lan_route
 from .vcenter import (
     VCenterNode,
     _boot_order_entries,
@@ -340,7 +341,7 @@ def write_increments(
             activity="updating",
             run="update",
             timeout=timeout_seconds,
-            env=tool_env,
+            env=lan_route.tool_environment(tool_env, getattr(node, "route", None)),
             check=False,
             capture_output=True,
             text=True,

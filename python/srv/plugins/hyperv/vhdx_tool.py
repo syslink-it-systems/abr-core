@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ...core.credential_encryption import decrypt_secret, is_encrypted
+from ...core.lan_route import LanRoute
 from ...core.share_accounts import hosts_account, missing_hosts_account
 from ...core.storage_tool import (
     APP_ROOT,
@@ -268,10 +269,18 @@ def appliance_address_toward(host: str) -> str:
         ) from exc
 
 
-def for_hyperv_host(repository: dict[str, Any] | None, host: str) -> dict[str, Any] | None:
+def for_hyperv_host(
+    repository: dict[str, Any] | None, host: str, route: LanRoute | None = None
+) -> dict[str, Any] | None:
     metadata = repository.get("metadata") if isinstance(repository, dict) and isinstance(repository.get("metadata"), dict) else {}
     if not metadata.get("support_hyperv"):
         return repository
+    if route is not None:
+        raise VhdxToolError(
+            f"Repository {repository.get('name')} is a folder of this server that Hyper-V host {host} opens over SMB, "
+            f"which does not lead through the device {route.device_name()}. Use a NAS in the host's network, added "
+            "through a device there, or an S3 repository"
+        )
     address = configured_share_server() or appliance_address_toward(host)
     return {**repository, "server": address, "metadata": {**metadata, "server": address}}
 

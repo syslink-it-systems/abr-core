@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from python.srv.core import lan_route
 from python.srv.core.mongo_db_wrapper import (
     HYPERVISORS,
     RESOURCES_BY_HV,
@@ -13,6 +14,7 @@ from python.srv.core.mongo_db_wrapper import (
 from python.srv.core.storage_tool import mask_credential_fields
 from python.srv.core.utils import utc_now
 from python.srv.plugins.vcenter import disk_transport, esxi_ssh
+from python.srv.services import agent_tunnel
 from python.srv.services.engine import common
 from python.srv.services.engine.common import MAX_LONG_TEXT_LENGTH, MAX_TEXT_LENGTH
 from python.srv.services.inventory_management import (
@@ -57,6 +59,9 @@ def normalize_inventory_record(record: dict[str, Any]) -> dict[str, Any]:
         "insecure": not bool(metadata.get("verify_ssl", True)),
         "protocol": metadata.get("protocol"),
     }
+    device = metadata.get(lan_route.DEVICE)
+    if device:
+        item["via_agent"] = agent_tunnel.device_view(str(device))
     if item["type"] == "vsphere":
         item.update(disk_transport.inventory_view(item))
         item["via_ssh"] = esxi_ssh.uses_ssh(item)

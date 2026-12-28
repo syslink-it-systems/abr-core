@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright © 2026 Norvitex OÜ (AltaStor.com)
 
+from ..core import lan_route
 from .hypervisor import Hypervisor
 
 
@@ -24,6 +25,7 @@ def build_hypervisor_plugin(record: dict[str, object]) -> Hypervisor:
             port=int(metadata.get("port", 443)),
             verify_ssl=bool(metadata.get("verify_ssl", False)),
             **esxi_ssh.node_options(metadata),
+            **lan_route.node_options(metadata),
         )
 
     if kind == "hyper-v":

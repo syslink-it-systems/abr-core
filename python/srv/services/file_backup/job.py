@@ -351,7 +351,7 @@ def _in_folder(repository: dict[str, Any]) -> bool:
 def stored_names(repository: dict[str, Any], set_id: str) -> list[str]:
     """The backups of one machine of a job (its set ID, job_settings.members_of) in a repository, newest first. Raises StorageToolError (S3) or OSError (a folder) when it
     cannot be listed."""
-    from python.srv.services.repository_mounts import device_problem
+    from python.srv.services.managed_shares import device_problem
 
     offline = device_problem(repository)
     if offline:
@@ -485,11 +485,11 @@ def _storage_of_run(
     """Where the agent writes the archive itself, the share of a repository that lies behind a device, and the name the
     backup then gets. Neither for a repository this server reaches itself, and for an agent that cannot do that."""
     from python.srv.plugins.hyperv.vhdx_tool import windows_share
-    from python.srv.services import repository_mounts
+    from python.srv.services import managed_shares
     from python.srv.services.agent_tunnel import version_tuple
 
     share = windows_share(repository)
-    if repository_mounts.device_of(repository) is None or not share:
+    if managed_shares.device_of(repository) is None or not share:
         return None, None
     if version_tuple(agent.get("agent_version")) < version_tuple(STORAGE_AGENT_VERSION):
         return None, None
@@ -501,7 +501,7 @@ def _storage_of_run(
         "path": f"{share}\\{folder.name}",
         "file": _partial_name(name),
         "username": str(metadata.get("username") or ""),
-        "password": repository_mounts._password(repository),
+        "password": managed_shares.password_of(repository),
     }
     return storage, name
 
@@ -513,10 +513,10 @@ def _partial_name(name: str) -> str:
 def _wait_for_device(repository: dict[str, Any], progress_callback: ProgressCallback) -> None:
     """A repository behind a device is there when the device is: a laptop that sleeps over the job's time gets the
     minutes an agent gets."""
-    from python.srv.services import agent_tunnel, repository_mounts
+    from python.srv.services import agent_tunnel, managed_shares
     from python.srv.services.share_mount import ensure_share_mounted
 
-    device = repository_mounts.device_of(repository)
+    device = managed_shares.device_of(repository)
     if device is None:
         return
     message = f"Waiting for the device {agent_tunnel.agent_name(device)}, through which repository {repository.get('name')} is reached"
@@ -559,7 +559,7 @@ def _keep_written(
 
 def _drop_written(repository: dict[str, Any], set_id: str) -> None:
     """Remove what runs of this machine left in the share without finishing; there is one run of it at a time."""
-    from python.srv.services.repository_mounts import device_of, device_problem
+    from python.srv.services.managed_shares import device_of, device_problem
 
     if device_of(repository) is None or device_problem(repository):
         return

@@ -60,7 +60,7 @@ def _refuse_local_repository_share(server: Any, share: Any) -> None:
 def _create_managed_smb_repository(
     payload: dict[str, Any], *, name: str, server: str | None, share: str | None, username: str | None, password: str | None
 ) -> dict[str, Any]:
-    from python.srv.services import repository_mounts
+    from python.srv.services import managed_shares, repository_mounts
 
     repository_checks._ensure_mountable_share(server, share, username, password)
     for existing in catalog_records(REPOSITORIES):
@@ -73,7 +73,7 @@ def _create_managed_smb_repository(
         "name": name,
         "type": "smb",
         "metadata": {
-            "server": server, "share": share, "username": username, "password": password, repository_mounts.MANAGED_MARK: True
+            "server": server, "share": share, "username": username, "password": password, managed_shares.MANAGED_MARK: True
         },
     }
     repository_checks.set_smb_version(probe, payload)
@@ -96,7 +96,7 @@ def _create_managed_smb_repository(
             {**payload, "path": repository_mounts.mount_point(record_id), "server": server, "share": share},
             metadata_flags={
                 key: probe["metadata"][key]
-                for key in (repository_mounts.MANAGED_MARK, repository_mounts.DEVICE, repository_mounts.DEVICE_PORT)
+                for key in (managed_shares.MANAGED_MARK, managed_shares.DEVICE, managed_shares.DEVICE_PORT)
                 if probe["metadata"].get(key)
             },
             record_id=record_id,

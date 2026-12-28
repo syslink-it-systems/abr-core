@@ -4,11 +4,11 @@
 from __future__ import annotations
 
 import os
-import socket
 from abc import ABC, abstractmethod
 from typing import Any
 from urllib.parse import urlparse
 
+from python.srv.core import lan_route
 from python.srv.core.credential_encryption import StoredCredentialUnreadable
 from python.srv.core.mongo_db_wrapper import HYPERVISORS, JOBS, TASKS, catalog_records, persist_hypervisor, replace_resources_for_hypervisor
 from python.srv.core.server_defaults import env_int
@@ -170,7 +170,14 @@ class VsphereInventoryProvider(InventoryProvider):
         ssh = esxi_ssh.connection(metadata)
         managed_by = ""
         try:
-            with VCenterNode(str(host), str(username), str(password), port=port, verify_ssl=verify_ssl) as node:
+            with VCenterNode(
+                str(host),
+                str(username),
+                str(password),
+                port=port,
+                verify_ssl=verify_ssl,
+                **lan_route.node_options(metadata),
+            ) as node:
                 service_type = node.get_service_type()
                 if service_type == "HostAgent":
                     refusal, management_server = direct_host_refusal(
@@ -400,7 +407,9 @@ def inventory_connect_timeout() -> int:
     return env_int("ALTASTOR_INVENTORY_CONNECT_TIMEOUT_SECONDS")
 
 
-def _endpoint_reachable(host: str, port: int, timeout: float = 1.0) -> bool:
+def _endpoint_reachable(
+    host: str, port: int, timeout: float = 1.0, route: lan_route.LanRoute | None = None
+) -> bool:
     """Quick TCP reachability probe used to keep registration responsive.
 
     Avoids a slow, blocking ``SmartConnect`` against an unreachable endpoint
@@ -409,8 +418,10 @@ def _endpoint_reachable(host: str, port: int, timeout: float = 1.0) -> bool:
     if not host:
         return False
     try:
-        with socket.create_connection((host, int(port)), timeout=timeout):
+        with lan_route.create_connection((host, int(port)), timeout, route):
             return True
+    except lan_route.RouteError:
+        raise
     except OSError:
         return False
 
@@ -543,7 +554,13 @@ def assert_inventory_registrable(record: dict[str, Any]) -> dict[str, Any]:
                 exc, host, port, verify_ssl=bool(metadata.get("verify_ssl", True))
             ) from exc
         return {"identity": identity if isinstance(identity, dict) else {}}
-    if not _endpoint_reachable(host, port, timeout=float(inventory_connect_timeout())):
+    try:
+        reachable = _endpoint_reachable(
+            host, port, timeout=float(inventory_connect_timeout()), **lan_route.node_options(metadata)
+        )
+    except lan_route.RouteError as exc:
+        raise InventoryUnreachableError(str(exc), reason="unreachable") from exc
+    if not reachable:
         raise InventoryUnreachableError(
             f"{host}:{port} is not reachable from the backup server", reason="unreachable"
         )
@@ -582,6 +599,8 @@ def assert_hyperv_identity_is_new(record: dict[str, Any], identity: dict[str, An
         existing_metadata = (
             existing.get("metadata") if isinstance(existing.get("metadata"), dict) else {}
         )
+        if lan_route.route_of(existing_metadata) != lan_route.route_of(record.get("metadata")):
+            continue  # another network, whose hosts may well have the same names
         existing_cluster = str(existing_metadata.get("cluster_name") or "").strip()
         existing_computer = str(existing_metadata.get("computer_name") or "").strip()
         existing_name = str(existing.get("name") or "")
@@ -603,7 +622,7 @@ def assert_hyperv_identity_is_new(record: dict[str, Any], identity: dict[str, An
             )
 
 
-CONNECTION_FIELDS = ("address", "port", "ssh_port", "protocol", "username", "password", "token", "insecure")
+CONNECTION_FIELDS = ("agent_id", "address", "port", "ssh_port", "protocol", "username", "password", "token", "insecure")
 
 
 def connection_fields_changed(payload: dict[str, Any]) -> bool:

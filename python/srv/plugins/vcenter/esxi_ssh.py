@@ -18,6 +18,7 @@ import zlib
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
+from ...core.lan_route import LanRoute, route_of
 from ..pve.ssh import (
     DEFAULT_PORT,
     CommandResult,
@@ -52,6 +53,7 @@ class EsxiSsh:
     password: str
     port: int = DEFAULT_PORT
     host_key: str = ""
+    route: LanRoute | None = None
 
 
 def uses_ssh(record: dict[str, Any] | None) -> bool:
@@ -71,6 +73,7 @@ def connection(metadata: Any) -> EsxiSsh | None:
         password=str(credentials.get("password") or ""),
         port=int(ssh.get("port") or DEFAULT_PORT),
         host_key=str(ssh.get("host_key") or ""),
+        route=route_of(metadata),
     )
 
 
@@ -119,6 +122,7 @@ class EsxiShell:
             user=ssh.user,
             password=ssh.password,
             host_keys=[ssh.host_key] if ssh.host_key else None,
+            route=ssh.route,
         )
 
     def __enter__(self) -> "EsxiShell":

@@ -685,7 +685,9 @@ def _ensure_job_transport(job: dict[str, Any]) -> None:
     )
     access = disk_transport.resolve_access(inventory, job)
     library = disk_transport.explicit_library(access["vddk_library"], access["vddk_library_source"])
-    problem = disk_transport.transport_problem(override, library=library)
+    problem = disk_transport.transport_problem(override, library=library) or disk_transport.device_problem(
+        inventory, override, access["vddk_library"]
+    )
     common._ensure(problem is None, 503, "transport_unavailable", str(problem), transport=override)
 
 

@@ -193,7 +193,7 @@ class _UpdateCase(unittest.TestCase):
             ("python.srv.services.engine.replica_config.point_config", lambda _point: copy.deepcopy(self.point_config)),
             ("python.srv.services.engine.replica_update._platform", lambda _inventory: self.platform),
             ("python.srv.services.engine.replica_update._connect", lambda _inventory: FakeNode()),
-            ("python.srv.services.engine.replica_update.transport_problem", lambda _transport, **_options: None),
+            ("python.srv.services.engine.replica_update.session_problem", lambda _inventory, _parameters: None),
             ("python.srv.services.engine.replication_session.persist_job", lambda job: JOBS.__setitem__(job["id"], job)),
             ("python.srv.services.engine.replica_changes.manifest_disks", lambda _point: self.manifest),
             ("python.srv.services.engine.replica_changes._repository_and_key", lambda _point: ({"id": "repo", "type": "local"}, "")),
@@ -521,8 +521,8 @@ class UpdateTests(_UpdateCase):
         asked: list[str] = []
         connected: list[str] = []
 
-        def problem(transport: str, **_options) -> str:
-            asked.append(transport)
+        def problem(_inventory: dict, parameters: dict) -> str:
+            asked.append(parameters.get("vsphere_transport") or "vddk")
             return "The VDDK transport is not available: the VMware VDDK is not installed"
 
         cases = {"the update of a replica": None, "the first run": {}}
@@ -532,7 +532,7 @@ class UpdateTests(_UpdateCase):
                 if replica is not None:
                     JOBS[JOB_ID]["replica"] = replica
                 with (
-                    patch("python.srv.services.engine.replica_update.transport_problem", problem),
+                    patch("python.srv.services.engine.replica_update.session_problem", problem),
                     patch("python.srv.services.engine.replica_update._connect", lambda inventory: connected.append(inventory["id"])),
                     self.assertRaisesRegex(replication_session.ReplicationError, "The VDDK transport is not available") as caught,
                 ):
@@ -546,7 +546,7 @@ class UpdateTests(_UpdateCase):
     def test_the_transport_of_the_session_is_the_one_checked_and_hyper_v_targets_are_not_checked(self) -> None:
         TASKS[SESSION_ID] = {"id": SESSION_ID, "job_id": JOB_ID, "task_type": "replication", "status": "running", "created_at": "2026-11-09T00:00:00"}
         asked: list[str] = []
-        checked = patch("python.srv.services.engine.replica_update.transport_problem", lambda transport, **_options: asked.append(transport))
+        checked = patch("python.srv.services.engine.replica_update.session_problem", lambda _inventory, parameters: asked.append(parameters["vsphere_transport"]))
         rebuild = patch("python.srv.services.engine.replica_changes._update_mode_two", side_effect=replication_session.ReplicationError("rebuild chosen"))
         with checked, rebuild, self.assertRaisesRegex(replication_session.ReplicationError, "rebuild chosen"):
             replica_update.run_replication({"id": SESSION_ID, "job_id": JOB_ID, "parameters": {"vsphere_transport": "soap"}}, progress_callback=self.updates.append)

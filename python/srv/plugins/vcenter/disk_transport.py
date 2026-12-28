@@ -12,6 +12,7 @@ with exactly one of ABR_VMDK_TOOL_VDDK_LIB and ABR_VMDK_TOOL_VDDK_DIR, or neithe
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import re
@@ -19,6 +20,7 @@ import struct
 from pathlib import Path
 from typing import Any, BinaryIO, Mapping
 
+from ...core.lan_route import PROXY_VARIABLE, route_of
 from ...core.mongo_db_wrapper import load_system_state, persist_system_state
 from ...core.storage_tool import (
     DISK_TOOL_LAUNCHER,
@@ -70,6 +72,8 @@ FROM_JOB = "job"
 FROM_HYPERVISOR = "hypervisor"
 FROM_GLOBAL = "global"
 FROM_DIRECTORY = "vddk_directory"
+# Set by the device this server reaches the inventory through: only LibreVDDK connects through one
+FROM_DEVICE = "device"
 # Where the VDDK directory comes from.
 DIRECTORY_FROM_ENVIRONMENT = "environment"
 DIRECTORY_DEFAULT = "default"
@@ -79,6 +83,7 @@ SOURCE_NAMES = {
     FROM_HYPERVISOR: "set for the hypervisor",
     FROM_GLOBAL: "the server-wide default",
     FROM_DIRECTORY: "from the VDDK directory",
+    FROM_DEVICE: "as only this goes through a device",
 }
 
 
@@ -357,6 +362,10 @@ def resolve_library(
     own = inventory_library_setting(inventory)
     if own:
         return own, FROM_HYPERVISOR
+    if route_of(_metadata(inventory)):
+        libre = usable_librevddk(tool_path)
+        if libre:
+            return libre, FROM_DEVICE
     configured = (settings or global_settings())["vddk_library"]
     if configured:
         return configured, FROM_GLOBAL
@@ -374,6 +383,8 @@ def resolve_access(
         api, api_source = job_transport(job), FROM_JOB
     elif inventory_transport_setting(inventory):
         api, api_source = inventory_transport_setting(inventory), FROM_HYPERVISOR
+    elif settings["api"] == SOAP and route_of(_metadata(inventory)):
+        api, api_source = VDDK, FROM_DEVICE
     else:
         api, api_source = settings["api"], FROM_GLOBAL
     library, library_source = resolve_library(inventory, settings, tool_path)
@@ -403,13 +414,14 @@ def inventory_view(record: dict[str, Any] | None, settings: dict[str, Any] | Non
         "vddk_library_file": access["vddk_library_file"],
         "vddk_library_problem": transport_problem(
             VDDK, library=explicit_library(access["vddk_library"], access["vddk_library_source"])
-        ),
+        )
+        or device_problem(record, VDDK, access["vddk_library"]),
     }
 
 
 def explicit_library(library: str | None, source: str | None, tool_path: Path | None = None) -> str | None:
     """The library to hand over as ABR_VMDK_TOOL_VDDK_LIB, or None when the VDDK directory gives it."""
-    if source not in (FROM_HYPERVISOR, FROM_GLOBAL, FROM_DIRECTORY) or is_default_library(library, tool_path):
+    if source not in (FROM_HYPERVISOR, FROM_GLOBAL, FROM_DIRECTORY, FROM_DEVICE) or is_default_library(library, tool_path):
         return None
     return library
 
@@ -536,6 +548,53 @@ def transport_problem(transport: str, tool_path: Path | None = None, *, library:
             "transport, which backs up VMs through a vCenter only"
         )
     return _tool_without_vddk(launcher) if transport == VDDK else None
+
+
+@functools.lru_cache(maxsize=16)
+def _names_proxy(path: str, _changed: int, _size: int) -> bool:
+    data = Path(path).read_bytes()
+    return PROXY_VARIABLE.encode() in data
+
+
+def takes_proxy(library: str) -> bool:
+    """Whether a VDDK library connects through the proxy OPENVIX_PROXY names, as LibreVDDK does from the version on that
+    knows the variable."""
+    try:
+        path = os.path.realpath(library)
+        about = os.stat(path)
+        return _names_proxy(path, about.st_mtime_ns, about.st_size)
+    except OSError:
+        return False
+
+
+def device_problem(
+    inventory: dict[str, Any] | None, transport: str, library: str | None, tool_path: Path | None = None
+) -> str | None:
+    """Why the disks of an inventory behind a device cannot be reached this way, or None."""
+    route = route_of(_metadata(inventory))
+    launcher = _launcher(tool_path)
+    if route is None or launcher.name != DISK_TOOL_LAUNCHER:
+        return None
+    through = f"This server reaches the inventory through the device {route.device_name()}"
+    if transport == SOAP:
+        return f"{through}, and the vSphere SOAP API does not go through a device: use the VDDK"
+    library = library or str(unset_library(launcher))
+    if not takes_proxy(library):
+        return (
+            f"{through}, and {library} does not go through a device: use the LibreVDDK of this SYS-PROTECT version as "
+            "the inventory's VDDK library"
+        )
+    return None
+
+
+def session_problem(
+    inventory: dict[str, Any] | None, parameters: Mapping[str, Any], tool_path: Path | None = None
+) -> str | None:
+    """Why this server cannot reach the disks of the inventory as a session's parameters say, or None."""
+    transport = str(parameters.get("vsphere_transport") or VDDK)
+    return transport_problem(transport, tool_path, library=parameters_library(parameters)) or device_problem(
+        inventory, transport, str(parameters.get("vddk_library") or "") or None, tool_path
+    )
 
 
 def _tool_without_vddk(launcher: Path) -> str | None:

@@ -461,19 +461,29 @@ class InventoryConnectionDTO(_LenientModel):
     ssh_host_key: DocStrOrNull = Field(default=None, description="With via_ssh only: the SHA256 fingerprint of the host's pinned SSH key")
 
 
+class NetworkDeviceDTO(_LenientModel):
+    id: str
+    name: str
+    connected: bool = Field(description="false while the device is off or without internet; what this server reaches through it is unavailable then")
+
+
 class InventoryDTO(_LenientModel):
     id: str
     name: str
     type: str
     status: str
+    via_agent: NetworkDeviceDTO | None = Field(
+        default=None,
+        description="The device (Windows agent) through which this server reaches the hypervisor, when it does not itself",
+    )
     via_ssh: DocBool = Field(default=None, description="vSphere only: true for an ESXi host added with the type esxi-ssh, whose snapshots and VMs are made over SSH because its API is read-only without a licence")
     transport: DocStr = Field(default=None, description="vSphere only: vddk or soap, how disks are read and written now (the same as effective_api)")
     api: DocStr = Field(default=None, description="vSphere only: the hypervisor's own API, vddk or soap, or inherit when it uses the server-wide one")
     effective_api: DocStr = Field(default=None, description="vSphere only: the API its sessions use, vddk or soap")
-    api_source: DocStr = Field(default=None, description="vSphere only: where effective_api comes from, hypervisor or global")
+    api_source: DocStr = Field(default=None, description="vSphere only: where effective_api comes from, hypervisor, global, or device (vddk because the inventory is reached through a device)")
     vddk_library: DocStrOrNull = Field(default=None, description="vSphere only: the hypervisor's own VDDK library file, or null when it uses the server-wide one")
     effective_vddk_library: DocStr = Field(default=None, description="vSphere only: the VDDK library file its VDDK sessions use")
-    vddk_library_source: DocStr = Field(default=None, description="vSphere only: where effective_vddk_library comes from, hypervisor, global, or vddk_directory (the VDDK directory's lib64/libvixDiskLib.so, the fallback)")
+    vddk_library_source: DocStr = Field(default=None, description="vSphere only: where effective_vddk_library comes from, hypervisor, global, device (LibreVDDK because the inventory is reached through a device), or vddk_directory (the VDDK directory's lib64/libvixDiskLib.so, the fallback)")
     vddk_library_file: DocStrOrNull = Field(default=None, description="vSphere only: the file effective_vddk_library resolves to, e.g. libvixDiskLib.so.9.1.0.0; null when there is none")
     vddk_library_problem: DocStrOrNull = Field(default=None, description="vSphere only: why the VDDK transport cannot use effective_vddk_library now (for one, the file is gone), or null when it can")
     created_at: str
@@ -814,12 +824,6 @@ class RepositorySessionLockDTO(_LenientModel):
     )
 
 
-class RepositoryDeviceDTO(_LenientModel):
-    id: str
-    name: str
-    connected: bool = Field(description="false while the device is off or without internet; the repository is unavailable then")
-
-
 class RepositoryDTO(_LenientModel):
     id: str
     name: str
@@ -858,7 +862,7 @@ class RepositoryDTO(_LenientModel):
     smb_version: DocStrOrNull = Field(
         default=None, description="smb: 3 (SMB 3, encrypted) or 2 (SMB 2, not encrypted); absent for other repositories"
     )
-    via_agent: RepositoryDeviceDTO | None = Field(
+    via_agent: NetworkDeviceDTO | None = Field(
         default=None,
         description="smb: the device (Windows agent) through which this server reaches the share, when it does not itself",
     )
@@ -1342,6 +1346,13 @@ class RestoreDatastoreMapping(_LenientModel):
     target_datastore: LaxStr | None = Field(default=None, description="Datastore they move to: its ID or its name (case-insensitive)")
 
 
+INVENTORY_AGENT_ID = (
+    "The device (Windows agent, GET /agents) in the hypervisor's network through which this server reaches it, for a "
+    "hypervisor behind a router; empty or omitted: this server reaches it itself. vSphere, Hyper-V and Proxmox VE. Two "
+    "inventories behind different devices may have the same address"
+)
+
+
 class CreateInventoryRequest(_LenientModel):
     name: LaxStr | None = None
     type: LaxStr | None = Field(default=None, description="vsphere, esxi-ssh, hyper-v, proxmox-ve or xcp-ng. esxi-ssh is an ESXi host without vCenter and without a licence: it is kept as vsphere with via_ssh true, and its snapshots and VMs are made over SSH with the same account")
@@ -1357,6 +1368,7 @@ class CreateInventoryRequest(_LenientModel):
     api: LaxStr | None = Field(default=None, description="vSphere only: how disks are read and written, vddk (the VMware VDDK) or soap (the vSphere SOAP API through abr-vmdk-tool); inherit or omitted uses the server-wide API (GET /system/vsphere)")
     transport: LaxStr | None = Field(default=None, description="The same as api (its earlier name); give one of them")
     vddk_library: LaxStr | None = Field(default=None, description="vSphere only: the full path of the VDDK library file on the backup server, which must export VixDiskLib_InitEx, or librevddk for the LibreVDDK library of the server; inherit, empty or omitted uses the server-wide one")
+    agent_id: LaxStr | None = Field(default=None, description=INVENTORY_AGENT_ID)
     bypass_vcenter: LaxBool | None = Field(default=None, description="vSphere only: true registers an ESXi host that a vCenter manages directly, for use while that vCenter is down; without it such a host is refused. The inventory stays until it is removed")
 
 
@@ -1374,6 +1386,11 @@ class UpdateInventoryRequest(_LenientModel):
     api: LaxStr | None = Field(default=None, description=f"vSphere only: vddk or soap, or inherit to use the server-wide API; {OMITTED_KEEPS}")
     transport: LaxStr | None = Field(default=None, description="The same as api (its earlier name); give one of them")
     vddk_library: LaxStr | None = Field(default=None, description=f"vSphere only: the full path of a VDDK library file on the backup server, librevddk for the LibreVDDK library of the server, or inherit (or empty) to use the server-wide one; {OMITTED_KEEPS}")
+    agent_id: LaxStr | None = Field(
+        default=None,
+        description=f"{INVENTORY_AGENT_ID}. {OMITTED_KEEPS[:1].upper()}{OMITTED_KEEPS[1:]}; a Proxmox VE cluster also "
+        "needs root's password, since its nodes take this server's key from the device's address only",
+    )
 
 
 REPOSITORY_PATH = (

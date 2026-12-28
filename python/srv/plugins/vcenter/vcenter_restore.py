@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ...core.disk_sizes import exact_capacity_bytes
+from ...core import lan_route
 from ...core.mongo_db_wrapper import (
     BACKUPS,
     REPOSITORIES,
@@ -38,9 +39,8 @@ from .disk_transport import (
     VDDK,
     describe_access,
     describe_tool_environment,
-    parameters_library,
     tool_environment,
-    transport_problem,
+    session_problem,
 )
 
 logger = logging.getLogger(__name__)
@@ -284,6 +284,7 @@ def recover_interrupted_in_place(task: dict[str, Any]) -> str | None:
         str(credentials.get("password") or ""),
         port=int(metadata.get("port") or 443),
         verify_ssl=bool(metadata.get("verify_ssl", False)),
+        **lan_route.node_options(metadata),
     ) as node:
         return _settle_leftover(node, task)
 
@@ -1214,6 +1215,7 @@ def run_vcenter_restore(
     password = str(credentials.get("password") or "")
     if not host or not username or not password:
         raise VCenterBackupError("Saved vCenter registration is missing host or credentials")
+    through = lan_route.node_options(metadata)
     ssh = esxi_ssh.connection(metadata)
     if ssh is not None:
         return _restore_vm_over_ssh(
@@ -1239,12 +1241,12 @@ def run_vcenter_restore(
         transport_mode = None if requested_transport_mode.lower() in {"auto", "none", "omit"} else requested_transport_mode
     vsphere_transport = str(parameters.get("vsphere_transport") or VDDK)
     over_soap = vsphere_transport == SOAP
-    transport_issue = transport_problem(vsphere_transport, tool_path, library=parameters_library(parameters))
+    transport_issue = session_problem(hypervisor, parameters, tool_path)
     if transport_issue:
         raise VCenterBackupError(transport_issue)
     # Every abr-vmdk-tool that writes a disk gets exactly one of ABR_VMDK_TOOL_VDDK_LIB and ABR_VMDK_TOOL_VDDK_DIR
     # (or neither over SOAP), as the session recorded them when it was created.
-    tool_env = tool_environment(parameters)
+    tool_env = lan_route.tool_environment(tool_environment(parameters), lan_route.route_of(metadata))
     logger.info(
         "Restore (task %s) writes its disks over %s; abr-vmdk-tool gets %s",
         task.get("id"),
@@ -1346,7 +1348,7 @@ def run_vcenter_restore(
             target_datastore_name=target_datastore_name,
         )
 
-        with VCenterNode(host, username, password, port=port, verify_ssl=verify_ssl) as node, node.session_keepalive():
+        with VCenterNode(host, username, password, port=port, verify_ssl=verify_ssl, **through) as node, node.session_keepalive():
             service_type = node.get_service_type()
             is_virtual_center = service_type == "VirtualCenter"
             original: dict[str, Any] = {}
@@ -2013,7 +2015,7 @@ def run_vcenter_restore(
         restore_target=restored_datastore_path,
     )
 
-    with VCenterNode(host, username, password, port=port, verify_ssl=verify_ssl) as node, node.session_keepalive():
+    with VCenterNode(host, username, password, port=port, verify_ssl=verify_ssl, **through) as node, node.session_keepalive():
         disk_start_time = time.time()
         service_type = node.get_service_type()
         is_virtual_center = service_type == "VirtualCenter"

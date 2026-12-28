@@ -347,14 +347,14 @@ class DirectEsxiRegistrationTests(unittest.TestCase):
             raise OSError("unknown name")
 
         with patch.object(host_cluster.socket, "getaddrinfo", side_effect=resolve):
-            found = host_cluster.registered_vcenter(VCENTER_ADDRESS, "inv-1", HYPERVISORS.values())
+            found = host_cluster.registered_vcenter(VCENTER_ADDRESS, {"id": "inv-1"}, HYPERVISORS.values())
 
         self.assertEqual(found["id"], "vc-1")
 
     def test_the_host_itself_is_never_taken_for_its_managing_vcenter(self) -> None:
         HYPERVISORS["inv-1"] = _record(host=VCENTER_ADDRESS)
 
-        self.assertIsNone(host_cluster.registered_vcenter(VCENTER_ADDRESS, "inv-1", HYPERVISORS.values()))
+        self.assertIsNone(host_cluster.registered_vcenter(VCENTER_ADDRESS, {"id": "inv-1"}, HYPERVISORS.values()))
 
     def test_inventory_test_of_a_clustered_host_registered_earlier_names_the_cluster(self) -> None:
         HYPERVISORS["vc-1"] = _vcenter_record()

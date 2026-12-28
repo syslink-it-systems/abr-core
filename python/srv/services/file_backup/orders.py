@@ -8,7 +8,7 @@ it when it ends. Orders are kept in memory only: a session does not outlive a re
 
 An order is queued until the agent's next report hands it over, receiving while the agent sends the parts of its
 archive, and then finished or failed by the agent's own word, or cancelled when its session is stopped.
-For a repository behind a device (repository_mounts.DEVICE) the order names the share, and an agent that reaches it
+For a repository behind a device (managed_shares.DEVICE) the order names the share, and an agent that reaches it
 writes the archive there itself, so that it does not cross the internet twice. What it sends in parts then is the
 archive's list of contents (chain.read_contents), and its progress reports say how much it has written.
 The parts come in order, each with its index; a part sent again after a lost answer is taken once.

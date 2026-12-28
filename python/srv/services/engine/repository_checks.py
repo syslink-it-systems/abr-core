@@ -224,13 +224,13 @@ def set_smb_version(record: dict[str, Any], payload: dict[str, Any]) -> bool:
 def set_device(record: dict[str, Any], payload: dict[str, Any]) -> bool:
     """Puts a request's agent_id, the device this server reaches the share through, into a repository record; whether
     that changed it. An empty one means this server reaches the share itself."""
-    from python.srv.services import agent_tunnel, agents, repository_mounts
+    from python.srv.services import agent_tunnel, managed_shares
 
     given = payload.get("agent_id")
     metadata = record.get("metadata") or {}
-    if given is None or (not str(given).strip() and not metadata.get(repository_mounts.DEVICE)):
+    if given is None or (not str(given).strip() and not metadata.get(managed_shares.DEVICE)):
         return False
-    if str(record.get("type") or "") != "smb" or not repository_mounts.is_managed(record):
+    if str(record.get("type") or "") != "smb" or not managed_shares.is_managed(record):
         raise api_error(
             422,
             "invalid_repository",
@@ -238,13 +238,10 @@ def set_device(record: dict[str, Any], payload: dict[str, Any]) -> bool:
         )
     device = str(given).strip()
     if device:
-        agent = agents.get_agent(device)
-        if not agent.get("reaches_network"):
-            raise api_error(422, "device_too_old", agent_tunnel.offline_message(agent["id"]), agent_id=agent["id"])
-        device = agent["id"]
-    if device == str(metadata.get(repository_mounts.DEVICE) or ""):
+        device = agent_tunnel.network_device(device)
+    if device == str(metadata.get(managed_shares.DEVICE) or ""):
         return False
-    record["metadata"] = {**metadata, repository_mounts.DEVICE: device or None, repository_mounts.DEVICE_PORT: None}
+    record["metadata"] = {**metadata, managed_shares.DEVICE: device or None, managed_shares.DEVICE_PORT: None}
     return True
 
 
@@ -254,9 +251,9 @@ def _refuse_device_with_path(payload: dict[str, Any]) -> None:
 
 
 def refuse_host_account_through_device(record: dict[str, Any]) -> None:
-    from python.srv.services import repository_mounts
+    from python.srv.services import managed_shares
 
-    if repository_mounts.device_of(record) and session_lock.in_lock_mode(record):
+    if managed_shares.device_of(record) and session_lock.in_lock_mode(record):
         raise api_error(
             422,
             "invalid_repository",

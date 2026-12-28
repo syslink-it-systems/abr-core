@@ -574,7 +574,7 @@ class SetupTests(unittest.TestCase):
             "The Proxmox VE API on port 8006 of 127.0.0.1 does not answer: connection refused; SYS-PROTECT did not sign "
             "in over SSH and nothing on the node was changed",
         )
-        self.api_port.assert_called_once_with("127.0.0.1", setup.DEFAULT_PORT)
+        self.api_port.assert_called_once_with("127.0.0.1", setup.DEFAULT_PORT, None)
         self.assertEqual(self.node.commands, [])
         self.assertEqual(self.cluster.authorized_keys(), ROOT_KEYS)
         self.assertFalse((self.root / "etc/pve/priv/abr-node-helper").exists())
@@ -583,7 +583,7 @@ class SetupTests(unittest.TestCase):
     def test_the_api_port_of_the_inventory_is_asked_at_the_given_address(self):
         self.set_up(api_port=8443)
 
-        self.api_port.assert_called_once_with("127.0.0.1", 8443)
+        self.api_port.assert_called_once_with("127.0.0.1", 8443, None)
 
     def test_an_api_that_cannot_be_reached_while_setting_up_again_keeps_the_token(self):
         first, _ = self.set_up()
@@ -790,7 +790,7 @@ class FirstConnectionTests(unittest.TestCase):
             try:
                 return setup._open_first("192.0.2.10", progress=None, ssh_port=22, api_port=8006, password="x"), sign_in, tcp
             finally:
-                probe.assert_called_once_with("192.0.2.10", 8006)
+                probe.assert_called_once_with("192.0.2.10", 8006, None)
 
     def test_a_node_whose_ssh_and_api_both_stay_silent_is_named_with_both_ports_without_signing_in(self):
         with patch.object(setup, "open_shell") as sign_in, self.assertRaises(setup.PortsUnreachableError) as caught:
@@ -828,7 +828,7 @@ class FirstConnectionTests(unittest.TestCase):
         shell, sign_in, tcp = self.open_first(api=None)
 
         self.assertEqual(shell, "shell")
-        sign_in.assert_called_once_with("192.0.2.10", progress=None, port=22, password="x")
+        sign_in.assert_called_once_with("192.0.2.10", progress=None, port=22, route=None, password="x")
         tcp.assert_not_called()
 
     def test_a_name_that_does_not_resolve_is_left_to_the_ssh_answer(self):

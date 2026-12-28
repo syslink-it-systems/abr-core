@@ -33,6 +33,8 @@ from urllib.parse import quote
 
 import httpx
 
+from ...core.lan_route import LanRoute
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_PORT = 8006
@@ -194,6 +196,7 @@ class PveApi:
         read_timeout: float = READ_TIMEOUT_SECONDS,
         transport: httpx.BaseTransport | None = None,
         token_source: Callable[[], tuple[str, str] | None] | None = None,
+        route: LanRoute | None = None,
     ) -> None:
         """token_source answers the token the inventory holds now, as (token ID, secret); a request the API refuses
         with 401 is sent once more when it answers another token than the one refused."""
@@ -208,7 +211,9 @@ class PveApi:
         if transport is not None:
             self._client = httpx.Client(transport=transport, timeout=timeout)
         else:
-            self._client = httpx.Client(verify=certificate_context(trusted_certificates), timeout=timeout)
+            self._client = httpx.Client(
+                verify=certificate_context(trusted_certificates), timeout=timeout, proxy=route.proxy_url() if route else None
+            )
 
     def __enter__(self) -> "PveApi":
         return self
@@ -269,7 +274,7 @@ class PveApi:
                     data=form if method in ("POST", "PUT") else None,
                     headers={"Authorization": self._authorization},
                 )
-            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError) as exc:
                 # Nothing was sent: the next node can take the request, a task start included.
                 logger.debug("PVE API at %s:%s cannot be reached: %s", address, self.port, exc)
                 failures.append((address, exc))

@@ -5,6 +5,7 @@ import logging
 import time
 from typing import Any
 
+from ..core import lan_route
 from ..core.mongo_db_wrapper import RESOURCES_BY_HV
 from .helpers import deterministic_seed
 
@@ -146,7 +147,9 @@ def build_vcenter_resources(hv: dict[str, Any]) -> list[dict[str, Any]]:
         raise
 
     try:
-        with VCenterNode(host, username, password, port=port, verify_ssl=verify_ssl) as node:
+        with VCenterNode(
+            host, username, password, port=port, verify_ssl=verify_ssl, **lan_route.node_options(metadata)
+        ) as node:
             node.known_vms = _known_vms(str(hv.get("id") or ""))
             inventory = node.get_inventory()
             hosts = node.list_hosts()

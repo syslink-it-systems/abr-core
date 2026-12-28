@@ -508,7 +508,7 @@ def run_hyperv_restore(
         raise HyperVRestoreError("The restore point records no disks to restore")
     repository = REPOSITORIES.get(str(parameters.get("repository_id") or "")) or {"type": "local", "id": ""}
     try:
-        repository = vhdx_tool.for_hyperv_host(repository, connection["host"])
+        repository = vhdx_tool.for_hyperv_host(repository, connection["host"], connection.get("route"))
         vhdx_tool.ensure_hyperv_repository(repository)
         vhdx_tool.ensure_hosts_account(repository)
     except vhdx_tool.VhdxToolError as exc:

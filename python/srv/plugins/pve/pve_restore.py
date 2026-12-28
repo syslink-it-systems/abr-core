@@ -1319,7 +1319,7 @@ def run_pve_restore(task: dict[str, Any], progress_callback: ProgressCallback = 
                     if moved:
                         emit("prepare", 11, moved)
                     _check_nbd_devices(shell, node)
-                    run_repository, secrets = node_repository(repository, common_path, node_address)
+                    run_repository, secrets = node_repository(repository, common_path, node_address, cluster.access.route)
                     problem = repository_problem(
                         shell,
                         node,

@@ -497,6 +497,7 @@ def open_node(connection: dict[str, Any]) -> HyperVNode:
         protocol=connection.get("protocol"),
         on_protocol_detected=protocol_recorder(str(connection.get("hypervisor_id") or "")),
         kerberos_names=connection.get("kerberos_names"),
+        route=connection.get("route"),
     )
 
 
@@ -738,7 +739,7 @@ def run_hyperv_backup(
 
     repository = _resolve_repository(task)
     try:
-        repository = vhdx_tool.for_hyperv_host(repository, connection["host"])
+        repository = vhdx_tool.for_hyperv_host(repository, connection["host"], connection.get("route"))
         vhdx_tool.ensure_hyperv_repository(repository)
         vhdx_tool.ensure_hosts_account(repository)
     except vhdx_tool.VhdxToolError as exc:

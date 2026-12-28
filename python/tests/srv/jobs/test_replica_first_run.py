@@ -228,7 +228,7 @@ class FirstRunTests(unittest.TestCase):
             ("python.srv.services.engine.replica_config.point_config", lambda _point: copy.deepcopy(self.point_config)),
             ("python.srv.services.engine.replica_update._platform", lambda _inventory: self.platform),
             ("python.srv.services.engine.replica_update._connect", lambda _inventory: FakeNode()),
-            ("python.srv.services.engine.replica_update.transport_problem", lambda _transport, **_options: None),
+            ("python.srv.services.engine.replica_update.session_problem", lambda _inventory, _parameters: None),
             ("python.srv.services.engine.replication_session.persist_job", lambda job: JOBS.__setitem__(job["id"], job)),
             ("python.srv.services.engine.replication_session.save_replica", record_save),
             (
