@@ -342,7 +342,7 @@ abr repo add
 
 Description: Create a backup repository. 
 
-abr repo add --name <name> --type <local|nfs|smb|s3> [--path <path>] [--server <host/ip>] [--share <name>] [--username <user>] [--password [<pass>]] [--host-user <user> [--host-password [<pass>]]] [--smb-version <3|2>] [--description <text>] [--no-share] [--force] 
+abr repo add --name <name> --type <local|nfs|smb|s3> [--path <path>] [--server <host/ip>] [--share <name>] [--username <user>] [--password [<pass>]] [--host-user <user> [--host-password [<pass>]]] [--smb-version <3|2>] [--via-agent <name|id>] [--description <text>] [--no-share] [--force] 
 
 For --type s3: [--bucket <name>] [--prefix <key-prefix>] [--region <region>] [--endpoint-url <url>] [--access-key <key>] [--secret-key [<key>]] [--profile <name>] [--path-style | --virtual-host-style] [--verify-tls | --no-verify-tls] [--immutable <none|governance|compliance>] [--immutability-days <days>] [--immutability-retention <job|minimum>] [--create-bucket] 
 
@@ -480,7 +480,9 @@ abr repo edit
 
 Description: Update repository settings. 
 
-abr repo edit --name <name> [--path <path>] [--server <host/ip>] [--share <name>] [--username <user>] [--password [<pass>]] [--host-user <user> | --no-host-user] [--host-password [<pass>]] [--smb-version <3|2>] [--description <text>] [--default | --no-default] 
+abr repo edit --name <name> [--path <path>] [--server <host/ip>] [--share <name>] [--username <user>] [--password [<pass>]] [--host-user <user> | --no-host-user] [--host-password [<pass>]] [--smb-version <3|2>] [--via-agent <name|id> | --direct] [--description <text>] [--default | --no-default] 
+
+--via-agent names a device, a Windows machine with the agent 1.5.0 or later, in the network of the file server, for a server that does not reach that network itself. It takes the machine's name or the agent's ID, and is for smb repositories without --path. The server mounts the share through the device's own HTTPS connection; --address names the file server as the device knows it. repo edit --direct goes back to the direct way. See [WindowsAgent.md](WindowsAgent.md#a-server-on-the-internet).
 
 Options left out keep their value. An option given with its current value is accepted and changes nothing, for every repository type, so a script can give the whole desired state each time; an edit with no option at all is refused (invalid_repository, "repo edit requires at least one editable option"). 
 
@@ -557,7 +559,7 @@ abr inventory add
 
 Description: Register a new virtualization inventory source. 
 
-abr inventory add --name <name> --type <vsphere|esxi-ssh|hyper-v|proxmox-ve|xcp-ng> --address <host/ip> [--port <int>] [--ssh-port <int>] [--protocol <https|http>] [--username <user>] [--password [<pass>]] [--token [<token>]] [--insecure] [--api <vddk|soap>] [--vddk-lib <path|librevddk>] [--bypass-vcenter] 
+abr inventory add --name <name> --type <vsphere|esxi-ssh|hyper-v|proxmox-ve|xcp-ng> --address <host/ip> [--port <int>] [--ssh-port <int>] [--protocol <https|http>] [--username <user>] [--password [<pass>]] [--token [<token>]] [--insecure] [--api <vddk|soap>] [--vddk-lib <path|librevddk>] [--bypass-vcenter] [--via-agent <name|id>] 
 
 The password comes from ABR_INVENTORY_PASSWORD and the token from ABR_INVENTORY_TOKEN, or the password is asked for interactively. A value typed after --password or --token is still accepted, but every local user can read it (ps, /proc) while the command runs, and it stays in the shell history. 
 
@@ -743,7 +745,9 @@ abr inventory edit
 
 Description: Update server connection attributes or credentials. 
 
-abr inventory edit --name <name> [--address <host/ip>] [--port <int>] [--protocol <https|http>] [--username <user>] [--password [<pass>]] [--token [<token>]] [--insecure | --secure] [--api <vddk|soap> | --reset-api] [--vddk-lib <path|librevddk> | --reset-vddk-lib] 
+abr inventory edit --name <name> [--address <host/ip>] [--port <int>] [--protocol <https|http>] [--username <user>] [--password [<pass>]] [--token [<token>]] [--insecure | --secure] [--api <vddk|soap> | --reset-api] [--vddk-lib <path|librevddk> | --reset-vddk-lib] [--via-agent <name|id> | --direct] 
+
+--via-agent names a device, a Windows machine with the agent 1.5.0 or later, in the network of the hypervisor (vsphere, esxi-ssh, hyper-v and proxmox-ve), for a server that does not reach that network itself; inventory edit --direct goes back to the direct way. A Proxmox VE cluster needs root's password (--password) when its device changes. See [WindowsAgent.md](WindowsAgent.md#a-server-on-the-internet).
 
 A change of the address, port, protocol, account or TLS verification is checked
 against the endpoint before it is saved. --secure, or a new address, port or

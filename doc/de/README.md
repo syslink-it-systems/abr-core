@@ -42,11 +42,15 @@ Stand: Version 26.12.3
 
 Hyper-V-Hosts und Proxmox-Knoten müssen das Repository deshalb selbst erreichen, nicht nur der Server.
 
+Der Server darf auch [im Internet](01-installation.md#server-im-internet) stehen. NAS und Hosts im LAN erreicht er dann über
+einen Windows-Rechner mit dem Agent.
+
 ## Vor dem produktiven Einsatz
 
 SYS-PROTECT ist in dieser Form neu. Noch nicht mit echten Systemen nachgewiesen sind:
 
 - Backup und Wiederherstellung mit den Backup-Modi und mit Group Backup auf Hyper-V, VMware und Proxmox VE
+- NAS, VMware, Hyper-V und Proxmox VE über ein Gerät, wenn der Server im Internet steht
 - SMB-Repositories auf einem echten NAS (geprüft wurde mit Samba-Freigaben)
 
 Testen Sie deshalb in Ihrer Umgebung ein vollständiges Backup, ein weiteres im gewählten Modus und eine Wiederherstellung,

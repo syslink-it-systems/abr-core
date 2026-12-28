@@ -8,6 +8,7 @@ import sys
 
 from ..compact_help_formatter import CompactHelpFormatter
 from ..parsing.common_arguments import add_name_or_id_selector
+from ..parsing.device_arguments import add_device_arguments, device_payload
 from ..parsing.secret_arguments import (
     INVENTORY_PASSWORD_ENV_VAR,
     INVENTORY_TOKEN_ENV_VAR,
@@ -65,7 +66,9 @@ class InventoryCommands:
                 "A Proxmox VE inventory is the cluster of the node at --address. Root's password is used once, over "
                 "SSH, to set the cluster up: SYS-PROTECT installs its own SSH key, creates the PVE user abr@pve with an API "
                 "token, installs the abr-pve-backup package on every node and adds this server's backup storage, abr-<id>. The password is "
-                "not kept; inventory edit --password sets the cluster up again."
+                "not kept; inventory edit --password sets the cluster up again.\n\n"
+                "A hypervisor in a network this server does not reach is added with --via-agent: a Windows machine in "
+                "that network with the agent, which needs nothing but its own HTTPS connection to this server."
             ),
             formatter_class=CompactHelpFormatter,
         )
@@ -99,6 +102,7 @@ class InventoryCommands:
             help="vSphere only: the full path of the VDDK library file on the backup server, or librevddk for the "
             "LibreVDDK library installed on it; without it the inventory uses the server-wide one",
         )
+        add_device_arguments(add, reaches="Reach the hypervisor")
         add.set_defaults(handler=self.add)
 
         list_parser = commands.add_parser(
@@ -199,6 +203,7 @@ class InventoryCommands:
             help="Enable SSL verification; refused, and the inventory left as it is, when this appliance does not trust "
             "the endpoint's certificate",
         )
+        add_device_arguments(edit, reaches="Reach the hypervisor", can_reset=True)
         edit.set_defaults(handler=self.edit)
 
     @staticmethod
@@ -245,6 +250,7 @@ class InventoryCommands:
             **({"vddk_library": args.vddk_lib} if args.vddk_lib else {}),
             **({"bypass_vcenter": True} if args.bypass_vcenter else {}),
             **({"ssh_port": args.ssh_port} if args.ssh_port is not None else {}),
+            **device_payload(deps.context.api_client, args),
         }
         result = run_with_elapsed_indicator(
             lambda: deps.context.api_client.post(
@@ -287,6 +293,7 @@ class InventoryCommands:
             "transport": args.transport,
             "vddk_library": "inherit" if args.reset_vddk_lib else args.vddk_lib,
         }.items() if value is not None}
+        payload.update(device_payload(deps.context.api_client, args))
         if args.insecure and args.secure:
             raise ValueError("Use only one of --insecure or --secure")
         if args.insecure:

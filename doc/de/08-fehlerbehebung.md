@@ -20,6 +20,8 @@ Die genaue Ursache steht meist im Protokoll des Laufs unter **Activity**.
 | `/run/altastor-backup-mounts` fehlt | Fehler in Version 26.12.1 und 26.12.2. [Update](07-betrieb.md#updates) auf 26.12.3 oder neuer |
 | `mount error 95` oder Hinweis auf fehlende SMB-3-Verschlüsselung | SMB 3 mit Verschlüsselung am NAS einschalten. Kann das Gerät das nicht: [SMB2](02-repositories.md#smb3-und-smb2) |
 | Anmeldung abgelehnt | Benutzer, Passwort und Schreibrechte der Freigabe prüfen, bei Bedarf Domäne voranstellen (`FIRMA\backup`) |
+| `The device … is not connected` | Der Windows-Rechner unter **Reached through** ist aus, schläft oder hat kein Internet. Einschalten und den Energiesparmodus abschalten |
+| `… needs 1.5.0 or later` | [Agent aktualisieren](04-windows-agent.md#agent-installieren) auf diesem Rechner |
 | Verbindungstest klappt, Hyper-V-Backup nicht | Der Hyper-V-Host erreicht das NAS nicht. Port 445 vom Host zum NAS prüfen |
 
 ## Hyper-V

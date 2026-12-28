@@ -7,10 +7,26 @@ die VMs in der Liste. **Rescan** liest später hinzugekommene VMs ein.
 
 ![Auswahl der Plattform unter Add environment](bilder/plattform-auswahl.png)
 
+- [Hosts im LAN über ein Gerät](#hosts-im-lan-über-ein-gerät), wenn der Server im Internet steht
 - [Microsoft Hyper-V](#microsoft-hyper-v)
 - [VMware vCenter und ESXi](#vmware-vcenter-und-esxi)
 - [Proxmox VE](#proxmox-ve)
 - **Windows Client / Server** wird nicht verbunden, sondern meldet sich über den [Agent](04-windows-agent.md) selbst an.
+
+## Hosts im LAN über ein Gerät
+
+Steht der Server im Internet, wählen Sie beim Hinzufügen unter **Reached through** einen Windows-Rechner im LAN des Hosts
+mit dem [Agent](04-windows-agent.md) ab Version 1.5.0. Die Adresse des Hosts tragen Sie so ein, wie sie im LAN lautet, zum
+Beispiel `192.168.2.20`. Bei bestehenden Umgebungen steht dasselbe Feld unter **Edit**.
+
+- **VMware:** Die Festplatten werden mit LibreVDDK gelesen, das bereits enthalten ist. Das VDDK von VMware und die
+  SOAP-Schnittstelle funktionieren über ein Gerät nicht.
+- **Hyper-V und Proxmox VE:** Der Host braucht ein NAS in seinem LAN oder ein S3-Repository. Einen Ordner auf dem Server
+  erreicht er nicht.
+- **Proxmox VE:** Wenn Sie das Gerät wechseln oder es eine neue IP-Adresse bekommt, geben Sie das `root`-Passwort noch
+  einmal ein. Die Knoten nehmen den Server nur von dieser Adresse an.
+
+Welchen Weg die Daten nehmen, steht unter [Speicher im LAN über ein Gerät](02-repositories.md#speicher-im-lan-über-ein-gerät).
 
 ## Microsoft Hyper-V
 

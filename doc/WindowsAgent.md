@@ -58,6 +58,53 @@ key, made once and kept in the catalog, encrypted with the credential key.
   still in place any MSI does, after a change the one with a new token (or the install command).
 - A server whose catalog is lost has a new identity and no longer knows its agents: they have to sign up again.
 
+## A server on the internet
+
+A server with a public address does not reach the NAS, the file server or the hypervisor of a private network. A
+Windows machine in that network with `abr-agent` 1.5.0 or later, a *device*, takes it there:
+
+```
+private network                                       internet
+NAS, ESXi, Hyper-V, PVE  <--TCP--  device  --HTTPS 443-->  SYS-PROTECT server
+```
+
+- The agent keeps a WebSocket open to `/agent/v1/channel` and opens another, `/agent/v1/tunnel`, for each connection the
+  server asks for. Port 443 of the server is the only port that has to be open, also for backups and restores. A proxy
+  in front of the server has to let WebSockets through.
+- An SMB repository that the server mounts itself, and a vSphere, `esxi-ssh`, Hyper-V or Proxmox VE inventory, take
+  the device in `agent_id` (console: **Reached through**; CLI: `--via-agent`). Addresses are given as the device knows
+  them. The same private address may be used once behind each device.
+- The device has to reach the NAS on 445, vCenter and ESXi on 443 and 902 (`esxi-ssh`: 22 too), Hyper-V on the WinRM
+  port, Proxmox VE on 8006 and 22. It should be a machine that is always on: while it is off, what lies behind it is
+  unavailable, and running sessions fail.
+- The server may connect to anything the device reaches, on every machine with the agent. Whoever controls the server
+  therefore reaches these networks: protect its administrators' accounts with two-factor sign-in.
+
+How the data travels, with the repository on a NAS behind the device:
+
+| Source | Backup | Restore |
+| --- | --- | --- |
+| Files of a Windows machine, agent 1.5.0 | the machine writes to the NAS itself; it is given the repository's account for that run and does not store it | through the server |
+| Files of a Windows machine, older agent, or one that cannot open the share | through the server | through the server |
+| Hyper-V, Proxmox VE | the host writes to the NAS itself | the host reads from the NAS itself |
+| VMware | the server reads the disks and writes them to the NAS, both over the internet | the same way back |
+
+A VMware backup therefore uses the internet line of the private network in both directions. A repository the server
+reaches itself, such as S3, needs it once.
+
+Behind a device:
+
+- VMware disks are read with LibreVDDK. The SOAP transport and VMware's own VDDK do not go through a device and are
+  refused with that reason.
+- The server signs in to Hyper-V hosts with NTLM, not Kerberos.
+- A folder this server shares itself cannot be reached by Hyper-V and Proxmox VE hosts there. Use a NAS in their
+  network, or S3.
+- Proxmox VE nodes accept the server's SSH key from the device's address only. Changing the device, or its address,
+  takes root's password again (`abr inventory edit --via-agent ... --password`).
+
+`GET /api/v1/agents` says in `connected` whether the server reaches a device's network at the moment. A device cannot be
+removed while a repository or an inventory is reached through it (409 `agent_in_use`).
+
 ## The installer on the server
 
 The server offers the MSI from `ALTASTOR_AGENT_MSI_PATH`, else from `tools/abr-agent/abr-agent.msi` of the
@@ -79,7 +126,8 @@ unless its schedule says otherwise, and with `POST /api/v1/jobs/{id}/start`.
 - A run opens an order for the agent and waits. The agent gets it with its next report (within 30 seconds), reads the
   folders, and sends them as a tar (pax) archive in parts of 8 MiB. The session shows what has come in.
 - The files go through the server, so they reach any repository the server reaches, a local one included; the agent
-  needs nothing but its connection to the server.
+  needs nothing but its connection to the server. To a share behind a device the machine writes itself where it can,
+  see [A server on the internet](#a-server-on-the-internet).
 - The server writes the parts to a temporary file and checks the archive's size and SHA-256 against the agent's
   report. In a local or SMB repository it then stores the archive as a plain tar file, `.abr-files/<set ID>_<UTC
   time>.tar`, which any tar reads and which needs no disk tool (the set ID is the job's ID for the first machine the job
@@ -158,6 +206,7 @@ Every backup a file-backup job keeps is a restore point of the machine's files, 
 | --- | --- | --- |
 | `GET /api/v1/agents` | `inventory.view` | The agents and their machines |
 | `GET /api/v1/agents/{id}` | `inventory.view` | One agent |
+| `POST /api/v1/agents/{id}/network` | `repository.create` | What a device sees in its network: `path` empty for the file servers, `\\server` for its shares, `\\server\share` for folders; `username` and `password` of the file server |
 | `DELETE /api/v1/agents/{id}` | `inventory.delete` | Forget an agent |
 | `GET /api/v1/agents/installer` | `inventory.view` | Download the plain `abr-agent.msi` |
 | `POST /api/v1/agents/installer` | `inventory.create` | `{"token": "abrt_..."}`: download `abr-agent.msi` with this server, its fingerprint and the token written in |
@@ -175,6 +224,9 @@ The agent's own calls need no session:
 | `POST /agent/v1/register` | the registration token in the body | Sign up: machine ID, host name, domain, Windows version, client or server, volumes. Answers the agent ID and key |
 | `POST /agent/v1/heartbeat` | `agent_id` and `agent_key` in the body (the agent sends them only after checking the server's certificate), or `X-ABR-Agent-Id` and `Authorization: Bearer <agent key>` | Report in. Answers when to report again and the agent's orders: `{"id", "type": "file-backup", "paths", "excludes", "part_bytes"}`, of an incremental or differential job also `"mode"` and, unless the run is a full, `"base": {"size", "sha256"}` |
 | `POST /agent/v1/server-proof` | none | `{"nonce"}`, 32 random bytes in hex. Answers `certificate_sha256` and `signature` (r and s in hex): ECDSA P-256 with SHA-256 over the lines `SYS-PROTECT agent server proof v1`, the nonce and the certificate's SHA-256 in upper-case hex, each ending in a newline |
+| `GET /agent/v1/channel` (WebSocket) | `agent_id` and `agent_key` in the first message | The server's requests to the device and its answers, as JSON |
+| `GET /agent/v1/tunnel` (WebSocket) | `agent_id` and `agent_key` in the first message | One connection the server asked for, its bytes in binary messages |
+| `POST /agent/v1/orders/{id}/progress` | `agent_id` and `agent_key` in the body | How much of an archive the agent has written to a share itself. 409 `order_cancelled` stops it |
 | `POST /agent/v1/orders/{id}/base` | `agent_id` and `agent_key` in the body, with `offset` | Up to 8 MiB from `offset` of the index of the backup the order builds on: lines `f<tab>size<tab>time<tab>name` and `d<tab><tab><tab>name` |
 | `POST /agent/v1/orders/{id}/parts` | a first line of JSON in the body: `agent_id`, `agent_key`, `index` | The next part of the order's archive, after that line. A part sent again is taken once; 409 `order_cancelled` stops the agent |
 | `POST /agent/v1/orders/{id}/finish` | `agent_id` and `agent_key` in the body | `status` completed or failed with `message`; `files`, `folders`, `bytes`, `skipped_count`, `skipped`, `archive_bytes`, `archive_sha256`; `used_base`, `unchanged` and `removed` when the archive builds on the order's base |

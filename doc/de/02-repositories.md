@@ -50,6 +50,33 @@ dieses Konto, und SYS-PROTECT nimmt ihm nach jedem Backup die Schreibrechte auf 
 Host kann ältere Backups so nicht löschen oder verschlüsseln. Wie die Freigabe dafür vorbereitet wird, steht in
 [LockedSessions.md](../LockedSessions.md) (Englisch).
 
+## Speicher im LAN über ein Gerät
+
+Steht der Server im Internet, erreicht er ein NAS in Ihrem LAN nicht selbst. Er geht dann über ein **Gerät**: einen
+Windows-Rechner in diesem LAN mit dem [Agent](04-windows-agent.md) ab Version 1.5.0.
+
+1. Installieren Sie den Agent auf einem Windows-Rechner im LAN. Nehmen Sie einen Rechner, der immer läuft.
+2. **Repositories > Add repository** öffnen und **SMB / CIFS share** wählen.
+3. Unter **Reached through** diesen Rechner wählen.
+4. Mit **Browse** die Freigabe suchen, oder ihre Adresse so eintragen, wie sie im LAN heißt, zum Beispiel
+   `\\192.168.2.10\backup`.
+5. Konto und Passwort eingeben, **Test connection** anklicken und speichern.
+
+So laufen die Daten:
+
+| Quelle | Backup | Wiederherstellung |
+| --- | --- | --- |
+| Windows-Rechner mit Agent ab 1.5.0 | Der Rechner schreibt im LAN direkt auf das NAS | Über den Server |
+| Hyper-V, Proxmox VE | Der Host schreibt im LAN direkt auf das NAS | Der Host liest direkt vom NAS |
+| VMware | Vom LAN zum Server und zurück zum NAS | Derselbe Weg zurück |
+
+- **Internetleitung:** Backups von VMware gehen zweimal über Ihre Leitung. Ein [S3-Speicher](#s3-speicher-hinzufügen)
+  braucht sie nur einmal.
+- **Gerät aus:** Solange das Gerät aus ist, schläft oder kein Internet hat, ist das Repository nicht erreichbar.
+- **Konto:** Jeder gesicherte Windows-Rechner bekommt für die Dauer des Laufs das Konto der Freigabe und speichert es
+  nicht. Verwenden Sie dafür ein eigenes Konto, das nur Rechte auf diese Freigabe hat.
+- Ein Gerät lässt sich erst aus dem Inventory entfernen, wenn kein Repository und keine Umgebung mehr darüber läuft.
+
 ## S3-Speicher hinzufügen
 
 Wählen Sie **S3 storage** und geben Sie **Bucket**, **Region**, **Access key ID** und **Secret access key** an.

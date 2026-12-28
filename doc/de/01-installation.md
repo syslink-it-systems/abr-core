@@ -65,6 +65,24 @@ einspielen. Windows-Agents ab Version 1.4.0 übernehmen es von selbst. Ältere
 
 Bei einem S3-Repository tritt an die Stelle von Port 445 die HTTPS-Adresse des S3-Speichers.
 
+### Server im Internet
+
+Steht der Server mit einer öffentlichen IP-Adresse im Internet, muss nur sein Port **443** erreichbar sein. NAS,
+Dateiserver und Hosts in Ihrem LAN erreicht er über einen Windows-Rechner mit dem Agent, der dort steht. Am Router des LAN
+öffnen Sie nichts.
+
+| Von | Nach | Port |
+| --- | --- | --- |
+| Windows-Rechner mit Agent, Administrator | SYS-PROTECT-Server | 443 |
+| Windows-Rechner, der als Gerät ausgewählt ist | NAS, vCenter, ESXi, Hyper-V, Proxmox VE | wie in der Tabelle oben für den Server |
+| Hyper-V-Host, Proxmox-Knoten | NAS | 445 |
+
+Alle anderen Ports des Servers, besonders 445 und 22, sollten aus dem Internet nicht offen sein. Schalten Sie für alle
+Administratoren die Anmeldung mit zweitem Faktor ein: Wer den Server übernimmt, kommt über die Agents auch in Ihr LAN.
+
+So geht es weiter: [Speicher im LAN über ein Gerät](02-repositories.md#speicher-im-lan-über-ein-gerät) und
+[Hosts im LAN über ein Gerät](03-umgebungen.md#hosts-im-lan-über-ein-gerät).
+
 ## Wo was liegt
 
 Ordner, Dienste und Pakete tragen weiterhin den Namen der ursprünglichen Software.

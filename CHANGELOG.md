@@ -27,6 +27,16 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- A server on the internet reaches storage and hypervisors in a private network through a Windows machine there with
+  `abr-agent` 1.5.0. The agent keeps a WebSocket open to the server's HTTPS port, so 443 of the server is the only port,
+  and nothing is opened in the private network. See [A server on the internet](doc/WindowsAgent.md#a-server-on-the-internet).
+  - SMB repositories take `agent_id` (`POST`/`PATCH /api/v1/repositories`, `/test-smb`, `abr repo add` and `edit
+    --via-agent`). `POST /api/v1/agents/{id}/network` lists the file servers, shares and folders a device sees. File
+    backups are written by the machines straight to such a share, not over the internet and back.
+  - Inventories take `agent_id` too (`abr inventory add` and `edit --via-agent`): vCenter, ESXi, Hyper-V and Proxmox VE
+    are discovered, backed up and restored through the device. The VDDK library is then LibreVDDK.
+  - Repositories and inventories show the device and whether it is connected in `via_agent`. A device something is
+    reached through cannot be removed (409 `agent_in_use`).
 - Inventory type `esxi-ssh` ("VMware Standalone - SSH"): an ESXi host without vCenter and without a licence, whose API
   refuses snapshots and new VMs with `RestrictedVersion`. Backups read the disks over the VDDK transport as before and
   make and remove their snapshots over SSH with `vim-cmd`; a restore makes a new VM over SSH from the `.vmx` file the
