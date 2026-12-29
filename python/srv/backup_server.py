@@ -13,14 +13,15 @@ import asyncio
 import logging
 import os
 import ssl
+from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pymongo.errors import PyMongoError
 
@@ -544,15 +545,43 @@ app = FastAPI(
         f"/api/v{SERVER_API_MAJOR} and answered with the {API_VERSION_HEADER} header."
     ),
     lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:3000"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+API_DOCS_ENV_VAR = "ABR_API_DOCS"
+# What /docs and /redoc load, which the console's own policy forbids
+API_DOCS_CSP = (
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
+    "font-src https://fonts.gstatic.com; img-src 'self' data: https://fastapi.tiangolo.com https://cdn.redoc.ly; "
+    "worker-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
 )
+
+
+def _api_docs_page(page: Callable[..., HTMLResponse]) -> HTMLResponse:
+    """The interactive API documentation, only where the operator turned it on: its scripts come from a public CDN and
+    run in the console's origin, where a session's token is."""
+    if os.environ.get(API_DOCS_ENV_VAR, "").strip() != "1":
+        raise api_error(
+            404,
+            "api_docs_off",
+            f"The interactive API documentation is off. Set {API_DOCS_ENV_VAR}=1 to turn it on; /openapi.json holds "
+            "the description itself.",
+        )
+    response = page(openapi_url="/openapi.json", title=f"{system_info.PRODUCT_NAME} API")
+    response.headers["Content-Security-Policy"] = API_DOCS_CSP
+    return response
+
+
+@app.get("/docs", include_in_schema=False)
+def swagger_docs() -> HTMLResponse:
+    return _api_docs_page(get_swagger_ui_html)
+
+
+@app.get("/redoc", include_in_schema=False)
+def redoc_docs() -> HTMLResponse:
+    return _api_docs_page(get_redoc_html)
 
 
 @app.middleware("http")

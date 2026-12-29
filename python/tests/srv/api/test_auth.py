@@ -6,7 +6,9 @@ from __future__ import annotations
 import pathlib
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from time import monotonic as limiter_clock
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -531,6 +533,61 @@ class LoginLockoutTests(AuthApiTestCase):
             self.assertEqual(self._login(password="wrong-1").status_code, 401)
             self.assertEqual(self._login().status_code, 200)
             self.assertEqual(self._login(password="wrong-again").status_code, 401)
+
+
+    def _login_from(self, address: str, password: str = "Sup3rSecretPW", name: str = "admin") -> str:
+        try:
+            auth_service.login(name, password, client_address=address)
+        except auth_service.ApiError as exc:
+            return exc.code
+        return "ok"
+
+    def test_a_stranger_cannot_lock_a_user_out_from_another_address(self) -> None:
+        self.assertEqual({self._login_from("203.0.113.9", "wrong") for _ in range(5)}, {"invalid_credentials"})
+        self.assertEqual(self._login_from("203.0.113.9"), "too_many_attempts")
+        self.assertEqual(self._login_from("198.51.100.7"), "ok")
+
+    def test_the_addresses_of_one_ipv6_network_count_together(self) -> None:
+        for host in range(1, 6):
+            self._login_from(f"2001:db8:1:2::{host}", "wrong")
+        self.assertEqual(self._login_from("2001:db8:1:2:ffff::1"), "too_many_attempts")
+        self.assertEqual(self._login_from("2001:db8:1:3::1"), "ok")
+
+    def test_one_address_cannot_go_through_many_names(self) -> None:
+        results = [self._login_from("203.0.113.9", "wrong", f"name{index}") for index in range(21)]
+        self.assertEqual(results, ["invalid_credentials"] * 20 + ["too_many_attempts"])
+
+    def test_one_name_has_a_limit_over_all_addresses(self) -> None:
+        with patch.object(auth_service, "_verify_password", return_value=False):
+            results = [self._login_from(f"203.0.113.{index}", "wrong") for index in range(51)]
+        self.assertEqual(results, ["invalid_credentials"] * 50 + ["too_many_attempts"])
+
+    def test_requests_side_by_side_get_no_more_attempts(self) -> None:
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            results = list(pool.map(lambda _: self._login_from("203.0.113.9", "wrong"), range(16)))
+        self.assertEqual(sorted(results), ["invalid_credentials"] * 5 + ["too_many_attempts"] * 11)
+
+    def test_right_passwords_side_by_side_all_sign_in(self) -> None:
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            self.assertEqual(set(pool.map(lambda _: self._login_from("203.0.113.9"), range(12))), {"ok"})
+
+    def test_old_failures_are_forgotten(self) -> None:
+        with patch.dict("os.environ", {"ABR_LOGIN_LOCKOUT_SECONDS": "1"}):
+            for index in range(3):
+                self._login_from("203.0.113.9", "wrong", f"name{index}")
+            limiter = auth_service._ATTEMPTS
+            limiter._swept_at = 0.0
+            limiter._sweep(1, limiter_clock() + 100)
+        self.assertEqual((limiter._failures, limiter._pending), ({}, {}))
+
+    def test_endless_names_and_passwords_are_refused_unread(self) -> None:
+        self.assertEqual(self._login(name="x" * 300).status_code, 422)
+        self.assertEqual(self._login(password="x" * 1100).status_code, 422)
+
+    def test_a_name_cannot_pose_as_a_log_line(self) -> None:
+        with self.assertLogs("python.srv.services.audit_service") as logs:
+            self._login(name="bob\n2026-01-01 | Audit: api user=admin result=allowed", password="wrong")
+        self.assertEqual([record.getMessage().count("\n") for record in logs.records], [0] * len(logs.records))
 
 
 class UserManagementTests(AuthApiTestCase):

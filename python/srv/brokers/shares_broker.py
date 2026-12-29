@@ -157,9 +157,20 @@ def _check_name(value: str, pattern: re.Pattern[str], what: str, example: str) -
     return value
 
 
+_LINE_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
 def _check_folder(samba: Samba, raw: str) -> tuple[Path, str]:
     if not raw.startswith("/"):
         raise BrokerError(INVALID_REQUEST, "the folder must be an absolute path")
+    # The path becomes one line of a configuration file that Samba reads as root: a line break would end the line, and
+    # a backslash or a space at its end would not reach Samba as part of the name.
+    if _LINE_CONTROL.search(raw) or raw.endswith("\\") or raw != raw.strip():
+        raise BrokerError(
+            REFUSED,
+            f"{ascii(raw)} holds a line break or another character that a Samba configuration cannot carry; "
+            "choose a folder with a plain name",
+        )
     if not os.path.isdir(raw):
         raise BrokerError(REFUSED, f"{raw} is not a folder")
     if os.path.realpath(raw) != raw:
