@@ -94,6 +94,17 @@ reg add HKLM\SOFTWARE\SYS-PROTECT\Agent /v Server /d https://NEUE-ADRESSE /f
 
 Bei einem älteren Agent installieren Sie die neue Datei darüber.
 
+## Sicherheit
+
+- Das Anmelde-Token in der MSI-Datei meldet bis zum Ablauf beliebig viele Rechner an. Windows behält eine Kopie der Datei,
+  die auch normale Benutzer lesen können. Nach sieben Tagen läuft es ab. Widerrufen Sie es, sobald alle Rechner angemeldet
+  sind: unter **Inventory** → **Windows Client / Server** über den Knopf mit dem Schlüssel. Angemeldete Agents bleiben
+  verbunden, die MSI-Datei meldet danach keinen Rechner mehr an.
+- Ein Rechner, dessen Agent online ist, lässt sich nicht ein zweites Mal anmelden. Nach einer Neuinstallation ohne die alten
+  Daten klappt die Anmeldung, sobald der alte Agent 90 Sekunden still war.
+- Der Agent schreibt bei einer Wiederherstellung nicht durch Ordner-Verknüpfungen, die normale Benutzer ändern können. Solche
+  Dateien stehen im Bericht als fehlgeschlagen. Stellen Sie sie in einen anderen Ordner wieder her.
+
 ## Agent entfernen
 
 Entfernen Sie den Rechner im Inventory und deinstallieren Sie danach das Programm unter Windows. Nur im Inventory entfernt,

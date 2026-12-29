@@ -131,6 +131,10 @@ class AgentRegisterRequest(_LenientModel):
     server_key: DocStr = Field(
         default=None, description="The key of this server's agent identity that the agent holds, from agent 1.4.0"
     )
+    previous_agent_id: DocStr = Field(
+        default=None, description="The ID the machine's agent has already, to sign up again while it is online"
+    )
+    previous_key_digest: DocStr = Field(default=None, description="The SHA-256 of that agent's key, in hex")
 
 
 class AgentRegisterResult(_LenientModel):
