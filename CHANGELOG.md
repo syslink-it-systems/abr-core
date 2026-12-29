@@ -37,6 +37,14 @@ All notable changes to this project are documented in this file.
   renewing its self-signed certificate, at most until 7 days before it expires, `follows_certificate` of an agent is
   false, and the certificate's warnings name them (`agents_know_only_this_certificate`).
 
+### Security
+
+- A registration token and a machine's ID no longer take the place of an agent that is online (`409 agent_online`): whoever
+  had both received its orders, with the passwords of shares in them. The agent itself signs up again with the SHA-256 of
+  its key (`previous_agent_id`, `previous_key_digest`), from agent 1.6.1.
+- Requests with more than 32 MiB are refused (`413 request_too_large`) before they are read. They were read into memory
+  before their sender was checked.
+
 ### Added
 
 - A server on the internet reaches storage and hypervisors in a private network through a Windows machine there with

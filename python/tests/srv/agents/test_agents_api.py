@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 import subprocess
 import tempfile
@@ -10,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+from python.srv.api.body_limit import MAX_REQUEST_BODY_BYTES
 from python.srv.core.mongo_db_wrapper import AGENT_TOKENS, AGENTS
 from python.srv.services import agents as agent_service
 from python.srv.services import rbac
@@ -129,10 +131,44 @@ class AgentApiTests(RbacApiCase):
     def test_signing_up_again_keeps_the_agent_and_replaces_its_key(self) -> None:
         token = self.new_token()["token"]
         first = self.sign_up(token)
-        again = self.sign_up(token)
+        again = self.sign_up(token, **self.proof(first))
         self.assertEqual(first["agent_id"], again["agent_id"])
         self.assertEqual(self.report(first).status_code, 401)
         self.assertEqual(self.report(again).status_code, 200)
+
+    @staticmethod
+    def proof(agent: dict) -> dict:
+        digest = hashlib.sha256(agent["agent_key"].encode()).hexdigest()
+        return {"previous_agent_id": agent["agent_id"], "previous_key_digest": digest}
+
+    def test_a_token_and_a_machine_id_do_not_take_the_place_of_an_agent_that_is_online(self) -> None:
+        token = self.new_token()["token"]
+        agent = self.sign_up(token)
+        wrong = {**self.proof(agent), "previous_key_digest": hashlib.sha256(b"guess").hexdigest()}
+        for changes in ({}, wrong, {**self.proof(agent), "previous_agent_id": "other"}, {"previous_key_digest": "\u00e4"}):
+            with self.subTest(changes=changes):
+                response = self.client.post("/agent/v1/register", json={**MACHINE, "token": token, **changes})
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertEqual(response.json()["error"]["code"], "agent_online")
+        self.assertEqual(self.report(agent).status_code, 200)
+
+        # Installed anew, without what it knew: the machine keeps its place once it has been silent
+        AGENTS[agent["agent_id"]]["last_seen_at"] = "2026-01-01T00:00:00+00:00"
+        self.assertEqual(self.sign_up(token)["agent_id"], agent["agent_id"])
+
+    def test_a_request_that_is_too_large_is_refused_before_it_is_read(self) -> None:
+        def pieces():
+            for _ in range(MAX_REQUEST_BODY_BYTES // (1 << 20) + 2):
+                sent.append(1)
+                yield bytes(1 << 20)
+
+        sent: list[int] = []
+        for path in ("/agent/v1/orders/x/parts", "/agent/v1/heartbeat", "/api/v1/auth/login"):
+            for content in (bytes(MAX_REQUEST_BODY_BYTES + 1), pieces()):
+                with self.subTest(path=path, content=type(content).__name__):
+                    response = self.client.post(path, content=content)
+                    self.assertEqual(response.status_code, 413, response.text[:300])
+                    self.assertEqual(response.json()["error"]["code"], "request_too_large")
 
     def test_a_wrong_key_or_a_removed_agent_is_refused(self) -> None:
         agent = self.sign_up(self.new_token()["token"])
