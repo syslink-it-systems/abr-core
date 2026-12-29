@@ -81,13 +81,33 @@ class PortalSignInTests(AuthApiTestCase):
         self.assertEqual(self._open(value).status_code, 200)
         self._assert_refused(value)
 
-    def test_the_customer_decides_about_the_user(self) -> None:
+    def test_the_console_shows_and_changes_no_user_of_the_portal(self) -> None:
+        session = self._open(ticket()).json()
+        user_id = session["user"]["id"]
+        for headers in (self._auth_headers(session["token"]), self._auth_headers(self._login().json()["token"])):
+            users = self.client.get("/api/v1/users", headers=headers).json()["items"]
+            self.assertNotIn(user_id, [user["id"] for user in users])
+            self.assertEqual(len(users), 1)
+            self.assertEqual(self.client.get(f"/api/v1/users/{user_id}", headers=headers).status_code, 404)
+            self.assertEqual(self.client.patch(f"/api/v1/users/{user_id}", headers=headers, json={"enabled": False}).status_code, 404)
+            self.assertEqual(self.client.delete(f"/api/v1/users/{user_id}", headers=headers).status_code, 404)
+        roles = self.client.get("/api/v1/roles", headers=headers).json()["items"]
+        self.assertEqual(next(role["user_count"] for role in roles if role["id"] == "administrator"), 1)
+
+    def test_a_user_changed_before_that_is_an_administrator_again(self) -> None:
         user_id = self._open(ticket()).json()["user"]["id"]
-        USERS[user_id] = {**USERS[user_id], "role": "auditor"}
-        self.assertEqual(self._open(ticket()).json()["user"]["role"], "auditor")
-        USERS[user_id] = {**USERS[user_id], "enabled": False}
+        USERS[user_id] = {**USERS[user_id], "role": "auditor", "enabled": False}
         response = self._open(ticket())
-        self.assertEqual((response.status_code, response.json()["error"]["code"]), (403, "account_disabled"))
+        self.assertEqual((response.status_code, response.json()["user"]["role"]), (200, "administrator"))
+
+    def test_the_customers_last_administrator_stays(self) -> None:
+        headers = self._auth_headers(self._open(ticket()).json()["token"])
+        own = self.client.get("/api/v1/users", headers=headers).json()["items"][0]["id"]
+        for response in (
+            self.client.delete(f"/api/v1/users/{own}", headers=headers),
+            self.client.patch(f"/api/v1/users/{own}", headers=headers, json={"enabled": False}),
+        ):
+            self.assertEqual((response.status_code, response.json()["error"]["code"]), (409, "last_administrator"))
 
     def test_the_audit_log_names_the_user_and_the_portal(self) -> None:
         self._open(ticket())
@@ -123,6 +143,20 @@ class PortalSignInTests(AuthApiTestCase):
     def test_no_first_user_is_made_with_the_default_password(self) -> None:
         USERS.clear()
         auth_service.bootstrap_admin_if_needed()
+        self.assertEqual(len(USERS), 0)
+
+    def test_the_portal_can_give_the_customers_first_administrator_along(self) -> None:
+        USERS.clear()
+        first = {"ABR_BOOTSTRAP_ADMIN_USER": "chef", "ABR_BOOTSTRAP_ADMIN_PASSWORD_HASH": auth_service.hash_password("a good password")}
+        with patch.dict("os.environ", first):
+            auth_service.bootstrap_admin_if_needed()
+            auth_service.bootstrap_admin_if_needed()
+        self.assertEqual(len(USERS), 1)
+        signed_in = self._login("chef", "a good password")
+        self.assertEqual((signed_in.status_code, signed_in.json()["user"]["role"]), (200, "administrator"))
+        USERS.clear()
+        with patch.dict("os.environ", {**first, "ABR_BOOTSTRAP_ADMIN_PASSWORD_HASH": "a good password"}):
+            auth_service.bootstrap_admin_if_needed()
         self.assertEqual(len(USERS), 0)
 
     def test_a_server_without_a_portal_takes_no_ticket(self) -> None:

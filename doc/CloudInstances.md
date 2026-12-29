@@ -16,7 +16,7 @@ of this repository. Moving an instance to another machine is not automated yet.
 | `ABR_PUBLIC_URL` | The customer's address, like `https://customer.cloud.example.com`. Agents are installed with it and are told no other. Required. |
 | `ABR_TRUSTED_PROXIES` | The load balancers. Only their `X-Forwarded-For` is believed, for the limits on failed sign-ins and the audit log. |
 | `ABR_TLS_PUBLIC_CERT_FILE` | The certificate the load balancer presents, without its key. Agents pin it, and the instance signs it for them when it changes. |
-| `ABR_PORTAL_PUBLIC_KEY` | The Ed25519 public key of the provider's portal, 32 bytes in base64. Its users then sign in from the portal, and no first administrator is made. |
+| `ABR_PORTAL_PUBLIC_KEY` | The Ed25519 public key of the provider's portal, 32 bytes in base64. Its users then sign in from the portal, and no first administrator is made without `--admin-file`. |
 
 A server that is told another edition than these two, or an instance without its public address, does not start.
 
@@ -78,8 +78,13 @@ the claims, a JSON object: `aud` (the instance's `ABR_PUBLIC_URL`), `sub` (the p
 `iat` and `exp` (at most 60 seconds apart) and `jti`. It works once.
 
 The first ticket of a person makes a user here, `portal.` and their e-mail address, as an Administrator without a
-password. The customer sees these users, finds their sign-ins in the audit log, and can disable them or give them another
-role, which the next ticket does not change. Deleting one does not keep the person out: the next ticket makes a new one.
+password. The console and `GET /users` do not list these users, and nobody in the instance can change, disable or delete
+them: who may open a console is decided in the portal. The customer finds their sign-ins and what they did in the audit
+log. They do not count as an administrator either, so the customer's own last one can be neither deleted nor demoted.
+
+`--admin-file FILE` makes the customer's first administrator with the instance. The file has two lines, the name and the
+hash of the password as the server keeps it (`pbkdf2_sha256$ITERATIONS$SALT$KEY`, salt and key in base64). They become
+`ABR_BOOTSTRAP_ADMIN_USER` and `ABR_BOOTSTRAP_ADMIN_PASSWORD_HASH`, which count while the instance has no users.
 
 ## The load balancer
 

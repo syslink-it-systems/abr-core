@@ -6,8 +6,9 @@ The portal knows its own users and has checked their password and second factor.
 ticket: a few claims signed with its Ed25519 key, for this instance alone, valid for a minute and used once. The instance
 has only the public key, so whoever reads an instance's settings can sign in nowhere.
 
-A portal user gets a user of their own here, without a password. The customer sees it among the users, can give it
-another role or disable it, and finds what it did in the audit log.
+A portal user gets a user of their own here, without a password, always as an Administrator. It is not among the users the
+console and the API list, and nobody here can change it: who may open a console is decided in the portal. What it did is in
+the audit log, under its name.
 """
 
 from __future__ import annotations

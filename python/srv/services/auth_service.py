@@ -214,15 +214,28 @@ def _find_user_by_name(name: str) -> dict[str, Any] | None:
     return next((user for user in catalog_records(USERS) if str(user.get("name") or "").lower() == lowered), None)
 
 
+def _is_from_portal(user: dict[str, Any]) -> bool:
+    return bool(user.get("portal_id"))
+
+
 def list_users() -> list[dict[str, Any]]:
+    """The users of this server. The provider's people, who sign in from the portal, are not among them."""
     return [
         _public_user(user)
         for user in sorted(catalog_records(USERS), key=lambda item: str(item.get("name") or "").lower())
+        if not _is_from_portal(user)
     ]
 
 
 def get_user(user_id: str) -> dict[str, Any]:
-    return _public_user(_user_or_404(user_id))
+    return _public_user(_listed_user_or_404(user_id))
+
+
+def _listed_user_or_404(user_id: str) -> dict[str, Any]:
+    user = _user_or_404(user_id)
+    if _is_from_portal(user):
+        raise api_error(404, "user_not_found", f"User not found: {user_id}")
+    return user
 
 
 def _user_or_404(user_id: str) -> dict[str, Any]:
@@ -247,7 +260,11 @@ def _refuse_losing_the_last_administrator(user: dict[str, Any], change: str) -> 
     users and roles any more."""
     if not rbac.is_active_administrator(user):
         return
-    others = [other for other in rbac.active_administrators(catalog_records(USERS)) if other["id"] != user["id"]]
+    others = [
+        other for other in rbac.active_administrators(catalog_records(USERS))
+        # The provider's people are no administrator the customer could turn to in the console
+        if other["id"] != user["id"] and not _is_from_portal(other)
+    ]
     if not others:
         raise api_error(
             409,
@@ -339,7 +356,7 @@ def _update_user(
     ``{field: {"from": old, "to": new}}`` (a new password only as its field,
     without values). Nobody changes their own role, nor a user whose role allows
     more than the caller's."""
-    user = _user_or_404(user_id)
+    user = _listed_user_or_404(user_id)
     new_role = _role_or_422(payload["role"]) if payload.get("role") is not None else None
     role_service.ensure_can_manage_user(
         acting_user_id,
@@ -424,7 +441,7 @@ def remove_user(user_id: str, *, acting_user_id: str | None = None) -> dict[str,
 
 
 def _remove_user(user_id: str, *, acting_user_id: str | None = None) -> dict[str, Any]:
-    user = _user_or_404(user_id)
+    user = _listed_user_or_404(user_id)
     role_service.ensure_can_manage_user(acting_user_id, function_id="user.delete", target=user)
     _refuse_losing_the_last_administrator(user, "delete")
     if len(USERS) <= 1:
@@ -619,9 +636,14 @@ def user_of_portal_ticket(ticket: str) -> dict[str, Any]:
                 "password_policy_exempt": False,
             }
             persist_user(user)
-        elif person.full_name and user.get("fullName") != person.full_name:
-            user = {**user, "fullName": person.full_name, "updated_at": utc_now()}
-            persist_user(user)
+        else:
+            # Nobody here sees or changes this user, so a role from before that was so must not stay
+            current = {
+                **user, "fullName": person.full_name or user.get("fullName", ""), "role": rbac.ADMINISTRATOR, "enabled": True,
+            }
+            if current != user:
+                user = {**current, "updated_at": utc_now()}
+                persist_user(user)
     return user
 
 
@@ -847,6 +869,9 @@ def bootstrap_admin_if_needed() -> None:
     if USERS:
         return
     if portal_sign_in.public_key() is not None:
+        if os.getenv("ABR_BOOTSTRAP_ADMIN_PASSWORD_HASH"):
+            _make_first_customer_administrator()
+            return
         # The portal signs the first user in. The default password must open no server on the internet.
         LOGGER.info("No first user is made: users sign in from the provider's portal.")
         return
@@ -868,6 +893,27 @@ def bootstrap_admin_if_needed() -> None:
         enforce_password_policy=False,
     )
     LOGGER.info("Bootstrapped initial admin user %r.", name)
+
+
+def _make_first_customer_administrator() -> None:
+    """The customer's own first administrator. The portal showed the password once and gave only its hash along."""
+    password_hash = os.environ["ABR_BOOTSTRAP_ADMIN_PASSWORD_HASH"].strip()
+    if _derived_parts(password_hash) is None:
+        LOGGER.error("ABR_BOOTSTRAP_ADMIN_PASSWORD_HASH is no hash of a password: no first user is made.")
+        return
+    name, now = _user_name_or_422(os.environ.get("ABR_BOOTSTRAP_ADMIN_USER")), utc_now()
+    persist_user({
+        "id": str(uuid4()),
+        "name": name,
+        "fullName": "Administrator",
+        "role": rbac.ADMINISTRATOR,
+        "enabled": True,
+        "passwd": password_hash,
+        "created_at": now,
+        "updated_at": now,
+        "password_policy_exempt": False,
+    })
+    LOGGER.info("Made the customer's first administrator %r.", name)
 
 
 def backfill_user_roles() -> int:
