@@ -14,6 +14,9 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Adding a share the server mounts itself searches it for backups once instead of twice, and behind a device for at most
+  60 seconds: a share with many other files kept **Add repository** waiting for up to 20 minutes. When the search was cut
+  short, a warning says so, and **Rebuild from repository** registers the backups the share holds.
 - Large disks on a slow NAS are no longer stopped by the time limit of a disk: it assumes 2 MB/s instead of 10
   (`BACKUPSERVER_VCENTER_MIN_TRANSFER_MBPS`). An old NAS writes encrypted SMB 3 at 4 to 5 MB/s.
 - A VMware backup or restore whose NAS does not answer for a while is no longer stopped after 180 seconds with "Lost the

@@ -10,7 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from python.srv.core.mongo_db_wrapper import AGENTS, REPOSITORIES
-from python.srv.services import agent_tunnel, repository_mounts, share_mount
+from python.srv.core.storage_tool import StorageToolError
+from python.srv.services import agent_tunnel, agents, repository_catalog, repository_mounts, share_mount
 from python.srv.services.api_errors import ApiError
 from python.srv.services.engine import repository_records
 
@@ -25,6 +26,7 @@ class DeviceShareTests(_MountsCase):
         AGENTS["pc"] = {"id": "pc", "hostname": "OFFICE-PC", "agent_version": "1.5.0"}
         AGENTS["fs"] = {"id": "fs", "hostname": "FS01", "agent_version": "1.5.0"}
         AGENTS["old"] = {"id": "old", "hostname": "OLD-PC", "agent_version": "1.4.0"}
+        agent_tunnel.know_agents(AGENTS.get, agents.authenticate)
         self.connected = {"pc", "fs", "old"}
         self.unreachable: set[str] = set()
         self.ports = {"pc": 40001, "fs": 40002}
@@ -65,6 +67,27 @@ class DeviceShareTests(_MountsCase):
         self.assertEqual(self.stored(created)["metadata"]["via_port"], 40001)
         self.assertTrue(repository_mounts.is_mounted(self.stored(created)))
         self.assertIsNone(share_mount.unmounted_share_message(self.stored(created)))
+
+    def test_a_share_with_other_files_is_searched_once_and_not_for_long(self) -> None:
+        limits: list[int] = []
+
+        def listing(_repository, _path, *, recursive, timeout):
+            limits.append(timeout)
+            raise StorageToolError("it timed out")
+
+        with (
+            patch.object(repository_catalog, "_catalog_usable", return_value=True),
+            patch.object(repository_catalog, "_is_new_folder", return_value=False),
+            patch.object(repository_catalog, "read_marker", return_value=None),
+            patch.object(repository_catalog, "write_marker"),
+            patch.object(repository_catalog, "list_repository_names", side_effect=listing),
+        ):
+            created = self.add(agent_id="pc")
+            self.assertEqual(limits, [repository_catalog.DEVICE_LISTING_SECONDS])
+            self.add(name="Direct")
+        self.assertEqual(limits[1:], [repository_catalog.LISTING_SECONDS])
+        self.assertIn("it timed out", " ".join(created["warnings"]))
+        self.assertIn(created["id"], REPOSITORIES)
 
     def test_a_repository_without_a_device_is_as_before(self) -> None:
         for number, given in enumerate(({}, {"agent_id": ""}, {"agent_id": None})):

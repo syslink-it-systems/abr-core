@@ -58,6 +58,7 @@ from python.srv.core.storage_tool import (
 from python.srv.core.utils import utc_now
 from python.srv.services import server_identity
 from python.srv.services.api_errors import api_error
+from python.srv.services.managed_shares import device_of
 
 logger = logging.getLogger(__name__)
 
@@ -235,6 +236,14 @@ def ensure_marker(repository: dict[str, Any]) -> str | None:
 
 # ---- what a location holds, for repo add --------------------------------------------------------------------------
 
+LISTING_SECONDS = 600
+# Behind a device each folder takes a trip over the internet, and a share may hold far more than backups
+DEVICE_LISTING_SECONDS = 60
+
+
+def _listing_seconds(repository: dict[str, Any]) -> int:
+    return DEVICE_LISTING_SECONDS if device_of(repository) else LISTING_SECONDS
+
 
 def inspect_location(repository: dict[str, Any]) -> dict[str, Any] | None:
     """What a location about to be added already holds: its marker, its sessions and the repository ID they were
@@ -250,7 +259,9 @@ def inspect_location(repository: dict[str, Any]) -> dict[str, Any] | None:
     marker = read_marker(repository)
     unlisted = ""
     try:
-        backups, metadata = list_repository_names(repository, abr_path, recursive=True)
+        backups, metadata = list_repository_names(
+            repository, abr_path, recursive=True, timeout=_listing_seconds(repository)
+        )
     except StorageToolError as exc:
         if marker is None:
             raise
@@ -390,12 +401,6 @@ def look_before_adding(repository: dict[str, Any], *, force: bool) -> tuple[dict
     if found and found.get("unlisted"):
         warnings.append(f"The sessions at the location could not be listed: {found['unlisted']}")
     return found, warnings
-
-
-def id_to_adopt(repository: dict[str, Any], *, force: bool) -> str | None:
-    """The repository ID a location was written under, when the new record should take it."""
-    found, _warnings = look_before_adding(repository, force=force)
-    return adoptable_repository_id(found) if found else None
 
 
 def mark_repository(repository: dict[str, Any]) -> list[str]:
