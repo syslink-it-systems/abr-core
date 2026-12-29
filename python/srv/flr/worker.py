@@ -512,6 +512,13 @@ def view_order(volume: Volume) -> tuple:
     return (2, "", device_order(volume.device))
 
 
+def safe_root(path: str) -> str:
+    """A folder in an archive from a path the guest chose, such as a mount point in its fstab: parts that would lead
+    out of the folder an archive is unpacked in become names of their own."""
+    parts = [part for part in path.replace("\\", "/").split("/") if part]
+    return "/".join("_" * len(part) if part in (".", "..") else part for part in parts)
+
+
 def archive_roots(volumes: list[Volume]) -> None:
     """Where each volume's files go in an archive: the guest's own paths, C/... for drive letters, and
     volumes/NAME/... for volumes that have neither."""
@@ -520,12 +527,12 @@ def archive_roots(volumes: list[Volume]) -> None:
         if volume.drive:
             root = volume.drive.upper()
         elif volume.mountpoint:
-            root = volume.mountpoint.strip("/")
+            root = safe_root(volume.mountpoint)
         else:
             base = volume.label or posixpath.basename(volume.device.split(":", 1)[-1]) or volume.id
             if volume.subvolume:
                 base = f"{base}-{volume.subvolume}"
-            root = "volumes/" + re.sub(r"[^\w.@+-]", "_", base)
+            root = "volumes/" + safe_root(re.sub(r"[^\w.@+-]", "_", base))
         if root in taken:
             root = f"{root}-{volume.id}" if root else f"volumes/{volume.id}"
         taken.add(root)

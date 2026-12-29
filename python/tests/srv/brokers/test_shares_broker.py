@@ -125,6 +125,20 @@ class AddShareRefusalTests(_BrokerCase):
         self.assertEqual((self.system.accounts, self.system.samba_accounts), ({}, {}))
         self.assertNotIn("smbcontrol", self.tools_run())
 
+    def test_a_folder_whose_name_would_end_its_line_of_the_configuration_is_refused(self) -> None:
+        for name in ("r\n    guest ok = yes", "r\rx", "r\x85x", "r\\", "r "):
+            with self.subTest(name):
+                folder = self.system.root / name
+                folder.mkdir()
+                self.refused(lambda folder=folder: self.add(folder=folder))
+        self.assert_nothing_changed()
+
+    def test_a_folder_with_umlauts_and_spaces_is_shared(self) -> None:
+        folder = self.system.root / "Sicherung Büro"
+        folder.mkdir()
+        self.add(folder=folder)
+        self.assertEqual(self.ours()[SHARE]["path"], str(folder))
+
     def test_a_folder_whose_name_holds_a_samba_macro_is_refused_with_the_reason(self) -> None:
         for name in ("r-%U", "r-%m", "r-%S", "r-100%"):
             with self.subTest(name):

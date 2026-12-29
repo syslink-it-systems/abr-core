@@ -68,10 +68,12 @@ class SecurityHeaderResolutionTests(unittest.TestCase):
         self.assertEqual(headers["X-Frame-Options"], "DENY")
         self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
 
-    def test_the_default_policy_does_not_restrict_resource_loading(self) -> None:
+    def test_the_default_policy_runs_only_scripts_of_this_server(self) -> None:
         policy = security_headers_for("https")["Content-Security-Policy"]
-        for directive in ("default-src", "script-src", "style-src", "font-src", "connect-src", "img-src"):
-            self.assertNotIn(directive, policy)
+        directives = dict(part.strip().split(" ", 1) for part in policy.split(";"))
+        self.assertEqual((directives["default-src"], directives["script-src"]), ("'self'", "'self'"))
+        self.assertEqual(directives["connect-src"], "'self'")
+        self.assertNotIn("http", policy)
 
 
 class SecurityHeadersOnResponsesTests(unittest.TestCase):
@@ -100,6 +102,23 @@ class SecurityHeadersOnResponsesTests(unittest.TestCase):
     def test_a_browser_navigation_to_a_client_route_is_covered(self) -> None:
         response = self.https.get("/jobs/some-id", headers={"Accept": "text/html"})
         self.assertIn("X-Frame-Options", response.headers)
+
+    def test_the_interactive_documentation_is_off_unless_turned_on(self) -> None:
+        for path in ("/docs", "/redoc"):
+            with self.subTest(path=path):
+                response = self.https.get(path)
+                self.assertEqual((response.status_code, response.json()["error"]["code"]), (404, "api_docs_off"))
+                with patch.dict(os.environ, {"ABR_API_DOCS": "1"}):
+                    response = self.https.get(path)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("cdn.jsdelivr.net", response.headers["Content-Security-Policy"])
+        self.assertEqual(self.https.get("/openapi.json").status_code, 200)
+
+    def test_pages_of_other_origins_get_no_access(self) -> None:
+        for origin in ("http://localhost:5173", "http://localhost:3000", "https://example.com"):
+            with self.subTest(origin=origin):
+                response = self.https.get("/health", headers={"Origin": origin})
+                self.assertNotIn("access-control-allow-origin", response.headers)
 
     def test_existing_headers_are_not_clobbered(self) -> None:
         response = self.https.get("/health")

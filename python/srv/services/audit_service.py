@@ -62,6 +62,8 @@ _SENSITIVE_KEY = re.compile(
     r"authorization|cookie|scriptcontent|webhook"
 )
 _URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]+@")
+# More than a user name can have: what a client sends as one is cut here
+MAX_SENT_NAME = 256
 _COMMAND_PATTERN = re.compile(r"^[a-z][a-z -]{0,63}$")
 # Denials that name an account rather than a function still deny the request.
 _DENIAL_CODES = {"permission_denied", "account_disabled", "role_invalid"}
@@ -219,6 +221,11 @@ def _error_suffix(status: int | None, error: dict[str, Any] | None) -> str:
     return f"{status_text} error={error.get('code')}: {' '.join(str(error.get('message') or '').split())}"
 
 
+def one_line(text: str) -> str:
+    """The text without line breaks and other control characters, with which a name could pose as a log line."""
+    return "".join(char if char.isprintable() else "\N{REPLACEMENT CHARACTER}" for char in text)
+
+
 def record(
     *,
     function_id: str,
@@ -270,13 +277,13 @@ def record(
         _log_level(function_id, result),
         "Audit: %s user=%s role=%s function=%s%s result=%s%s%s",
         entry["interface"],
-        user or "-",
+        one_line(user or "-"),
         role or "-",
         function_id,
-        mask(target_text),
+        one_line(mask(target_text)),
         result,
         f" session={session_id}" if session_id else "",
-        _error_suffix(status, error) if result != ALLOWED else "",
+        one_line(_error_suffix(status, error)) if result != ALLOWED else "",
     )
     return entry
 
@@ -350,7 +357,7 @@ def record_request(
         # how it ended, and every ordinary sign-in would read as a failure.
         if getattr(exc, "code", None) == "totp_required":
             return None
-        name = str(request_body.get("name") or "").strip()
+        name = one_line(str(request_body.get("name") or "")[:MAX_SENT_NAME]).strip()
         user = response.get("user") if isinstance(response.get("user"), dict) else _user_named(name)
         context = AuditContext(
             function_id,

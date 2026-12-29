@@ -54,8 +54,9 @@ exits with code 5 (`UNAUTHORIZED`) and says why.
 - Anything else is invalid (`invalid_totp_code`), and an unknown or used
   recovery code too (`invalid_recovery_code`).
 
-Every refused code counts towards the same lockout as a wrong password
-(`ABR_LOGIN_MAX_ATTEMPTS`, `ABR_LOGIN_LOCKOUT_SECONDS`). With the defaults,
+Refused codes lock the user name out like wrong passwords do
+(`ABR_LOGIN_MAX_ATTEMPTS`, `ABR_LOGIN_LOCKOUT_SECONDS`), and for every client
+address at once. With the defaults,
 someone who already has the password gets 1,440 guesses a day.
 
 ## While it is on

@@ -44,6 +44,19 @@ All notable changes to this project are documented in this file.
   its key (`previous_agent_id`, `previous_key_digest`), from agent 1.6.1.
 - Requests with more than 32 MiB are refused (`413 request_too_large`) before they are read. They were read into memory
   before their sender was checked.
+- The lockout after failed sign-ins (`ABR_LOGIN_MAX_ATTEMPTS`) counts for a user name and the client's address together:
+  a stranger can no longer keep a user from signing in. One address may fail 4 times as often over all user names, one
+  user name 10 times as often over all addresses, and requests sent side by side no longer get more attempts than
+  requests sent one after another. Wrong two-factor codes lock the user name for every address, as before.
+- Names and passwords sent to sign in are limited in length, and the server log and the audit log keep them on one line.
+- A repository folder whose path holds a line break or another control character is not shared over SMB.
+- The web console's content security policy (`ABR_SECURITY_HEADER_CSP`) lets it load scripts, styles and fonts only from
+  this server. A `server.conf` that sets the policy itself keeps its own.
+- `/docs` and `/redoc` load scripts from a public CDN and are off; `ABR_API_DOCS=1` turns them on. `/openapi.json` stays.
+- The server no longer lets pages from `http://localhost:5173` and `http://localhost:3000` use its API.
+- Archives of a file-level restore stay inside the folder they are unpacked in, whatever mount points and labels the
+  backed-up machine gave its volumes.
+- The server may hold 65,536 connections and files open instead of 1,024.
 
 ### Added
 

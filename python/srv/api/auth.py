@@ -6,7 +6,7 @@ from __future__ import annotations
 from fastapi import Depends, Request
 from pydantic import BaseModel, Field
 
-from python.srv.services import auth_service
+from python.srv.services import audit_service, auth_service
 
 from ._routing import build_router, register
 from .auth_guard import require_session
@@ -40,9 +40,14 @@ SECOND_FACTOR = (
 )
 
 
+# Far above what a user can have; what is longer costs the server time and memory without a chance to sign in
+MAX_SENT_NAME = audit_service.MAX_SENT_NAME
+MAX_SENT_PASSWORD = 1024
+
+
 class LoginRequest(BaseModel):
-    name: str
-    password: str
+    name: str = Field(max_length=MAX_SENT_NAME)
+    password: str = Field(max_length=MAX_SENT_PASSWORD)
     duration_seconds: int | None = Field(default=None, description=WEB_SESSION_DURATION)
     totp_code: str | None = Field(default=None, description=TOTP_CODE)
     recovery_code: str | None = Field(default=None, description=RECOVERY_CODE)
@@ -79,6 +84,7 @@ def login(payload: LoginRequest, request: Request) -> LoginResult:
         duration_seconds=payload.duration_seconds,
         totp_code=payload.totp_code,
         recovery_code=payload.recovery_code,
+        client_address=request.client.host if request.client else None,
     )
 
 

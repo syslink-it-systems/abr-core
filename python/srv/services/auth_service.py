@@ -12,8 +12,8 @@ import os
 import re
 import secrets
 import threading
-import time as time_module
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -38,6 +38,7 @@ from python.srv.core.utils import utc_now
 
 from . import rbac, role_service, two_factor
 from .api_errors import ApiError, api_error
+from .attempt_limiter import Attempt, AttemptLimiter, TooManyAttempts, client_network
 
 LOGGER = logging.getLogger(__name__)
 
@@ -52,8 +53,11 @@ PASSWORD_SALT_BYTES = 16
 ITERATIONS_PATTERN = re.compile(r"[0-9]{1,8}")
 _TIMING_SALT = bytes(PASSWORD_SALT_BYTES)
 
-_LOCKOUT_LOCK = threading.Lock()
-_FAILED_ATTEMPTS: dict[str, list[float]] = {}
+# Failed sign-ins from one client address over all user names, and of one user name from all addresses, as multiples of
+# ABR_LOGIN_MAX_ATTEMPTS, which itself limits one user name from one address.
+ADDRESS_ATTEMPTS_FACTOR = 4
+NAME_ATTEMPTS_FACTOR = 10
+_ATTEMPTS = AttemptLimiter()
 _SESSION_RENEWAL_LOCK = threading.Lock()
 _USER_CHANGE_LOCK = threading.Lock()
 _SESSION_RENEWALS_IN_FLIGHT: set[str] = set()
@@ -168,27 +172,28 @@ def _parse_dt(value: Any) -> datetime | None:
         return None
 
 
-def _prune_and_count_failures(key: str, window_seconds: int) -> int:
-    now = time_module.monotonic()
-    with _LOCKOUT_LOCK:
-        attempts = [moment for moment in _FAILED_ATTEMPTS.get(key, []) if now - moment < window_seconds]
-        _FAILED_ATTEMPTS[key] = attempts
-        return len(attempts)
+def _proof_key(name: str) -> str:
+    """The count of wrong second factors and of wrong own passwords in a session. Only who already has the password or
+    a session can fill it, so it is strict and holds for every address, sign-in included."""
+    return f"proof:{name.strip().lower()}"
 
 
-def _record_failure(key: str) -> None:
-    with _LOCKOUT_LOCK:
-        _FAILED_ATTEMPTS.setdefault(key, []).append(time_module.monotonic())
+def _sign_in_keys(name: str, client: str) -> tuple[str, str, str]:
+    lowered = name.strip().lower()
+    return f"sign-in:{client}:{lowered}", f"address:{client}", f"name:{lowered}"
 
 
-def _clear_failures(key: str) -> None:
-    with _LOCKOUT_LOCK:
-        _FAILED_ATTEMPTS.pop(key, None)
+@contextmanager
+def _counted(limits: dict[str, int], message: str = "Too many failed attempts. Try again later.") -> Iterator[Attempt]:
+    try:
+        with _ATTEMPTS.attempt(limits, login_lockout_seconds()) as attempt:
+            yield attempt
+    except TooManyAttempts:
+        raise api_error(429, "too_many_attempts", message) from None
 
 
 def reset_login_lockout_state_for_testing() -> None:
-    with _LOCKOUT_LOCK:
-        _FAILED_ATTEMPTS.clear()
+    _ATTEMPTS.reset()
 
 
 def _public_user(user: dict[str, Any]) -> dict[str, Any]:
@@ -444,18 +449,18 @@ def _change_password(user_id: str, current_password: str, new_password: str, *, 
         raise api_error(404, "user_not_found", f"User not found: {user_id}")
 
     name = str(user["name"])
-    key = name.strip().lower()
+    key = _proof_key(name)
 
-    # Same lockout counter as login: a stolen-but-not-yet-invalidated token
+    # A lockout that holds for login too: a stolen-but-not-yet-invalidated token
     # shouldn't let an attacker brute-force the current password offline via
     # this endpoint just because they're already holding a session.
-    if _prune_and_count_failures(key, login_lockout_seconds()) >= login_max_attempts():
-        raise api_error(429, "too_many_attempts", "Too many failed attempts. Try again later.")
-
-    if not _verify_password(user, current_password):
-        _record_failure(key)
-        raise api_error(401, "invalid_credentials", "Current password is incorrect.")
-    _clear_failures(key)
+    with _counted({key: login_max_attempts()}) as attempt:
+        if not _verify_password(user, current_password):
+            attempt.failed = True
+            raise api_error(401, "invalid_credentials", "Current password is incorrect.")
+    # The password alone must not reset the count of wrong codes.
+    if not user.get("totp_enabled"):
+        _ATTEMPTS.clear(key)
 
     problem = password_problem(name, new_password)
     if problem:
@@ -487,14 +492,14 @@ def _use_second_factor(
         raise api_error(
             422, "invalid_argument", "Give a code from the authenticator app or a recovery code, not both."
         )
-    try:
-        if recovery_code:
-            return two_factor.use_recovery_code(user["id"], recovery_code, status=status)
-        return two_factor.use_totp_code(user["id"], totp_code, status=status)
-    except ApiError as exc:
-        if exc.code in two_factor.REFUSALS:
-            _record_failure(str(user["name"]).strip().lower())
-        raise
+    with _counted({_proof_key(str(user["name"])): login_max_attempts()}) as attempt:
+        try:
+            if recovery_code:
+                return two_factor.use_recovery_code(user["id"], recovery_code, status=status)
+            return two_factor.use_totp_code(user["id"], totp_code, status=status)
+        except ApiError as exc:
+            attempt.failed = exc.code in two_factor.REFUSALS
+            raise
 
 
 def login(
@@ -505,19 +510,27 @@ def login(
     duration_seconds: int | None = None,
     totp_code: str | None = None,
     recovery_code: str | None = None,
+    client_address: str | None = None,
 ) -> dict[str, Any]:
-    key = name.strip().lower()
-    if _prune_and_count_failures(key, login_lockout_seconds()) >= login_max_attempts():
-        raise api_error(429, "too_many_attempts", "Too many failed login attempts. Try again later.")
+    """Sign a user in. Wrong passwords are counted for the name and the client's address together, so that a stranger
+    cannot lock somebody else out, and with higher limits for the address and for the name alone."""
+    message = "Too many failed login attempts. Try again later."
+    limit = login_max_attempts()
+    proof_key = _proof_key(name)
+    sign_in_key, address_key, name_key = _sign_in_keys(name, client_network(client_address))
+    try:
+        _ATTEMPTS.ensure_open(proof_key, limit, login_lockout_seconds())
+    except TooManyAttempts:
+        raise api_error(429, "too_many_attempts", message) from None
 
-    user = _find_user_by_name(name)
-    if user is None:
-        _spend_hash_time(password)
-    valid = user is not None and _verify_password(user, password)
-
-    if user is None or not valid:
-        _record_failure(key)
-        raise api_error(401, "invalid_credentials", "Invalid username or password.")
+    limits = {sign_in_key: limit, address_key: limit * ADDRESS_ATTEMPTS_FACTOR, name_key: limit * NAME_ATTEMPTS_FACTOR}
+    with _counted(limits, message) as attempt:
+        user = _find_user_by_name(name)
+        if user is None:
+            _spend_hash_time(password)
+        if user is None or not _verify_password(user, password):
+            attempt.failed = True
+            raise api_error(401, "invalid_credentials", "Invalid username or password.")
 
     if not rbac.is_enabled(user):
         raise api_error(403, "account_disabled", "This account is disabled. Ask an Administrator to enable it.")
@@ -540,7 +553,7 @@ def login(
         if not totp_code and not recovery_code:
             raise api_error(401, "totp_required", "Enter the code from your authenticator app.")
         user = _use_second_factor(user, totp_code, recovery_code, status=401)
-    _clear_failures(key)
+    _ATTEMPTS.clear(sign_in_key, proof_key)
     _rehash_after_sign_in(user, password)
 
     now = _now_dt()
@@ -568,14 +581,13 @@ def login(
 
 
 def _ensure_own_password(user: dict[str, Any], password: str) -> None:
-    """Check the password of a signed-in user, on the lockout counter of login.
+    """Check the password of a signed-in user, with a lockout that holds for login too.
     Refused with 422, because a 401 tells a client its session has ended."""
     name = str(user["name"])
-    if _prune_and_count_failures(name.strip().lower(), login_lockout_seconds()) >= login_max_attempts():
-        raise api_error(429, "too_many_attempts", "Too many failed attempts. Try again later.")
-    if not _verify_password(user, password):
-        _record_failure(name.strip().lower())
-        raise api_error(422, "invalid_password", "The password is incorrect.")
+    with _counted({_proof_key(name): login_max_attempts()}) as attempt:
+        if not _verify_password(user, password):
+            attempt.failed = True
+            raise api_error(422, "invalid_password", "The password is incorrect.")
 
 
 def _reauthenticate(
@@ -591,7 +603,7 @@ def _reauthenticate(
                 422, "totp_required", "Enter a code from your authenticator app, or a recovery code."
             )
         user = _use_second_factor(user, totp_code, recovery_code, status=422)
-    _clear_failures(str(user["name"]).strip().lower())
+    _ATTEMPTS.clear(_proof_key(str(user["name"])))
     return user
 
 

@@ -263,6 +263,17 @@ class ArchiveRootTests(unittest.TestCase):
             ["C", "", "boot/efi", "volumes/System_Reserved", "volumes/data-@snap", "volumes/v6"],
         )
 
+    def test_no_name_the_guest_chose_leads_out_of_an_archive(self) -> None:
+        volumes = [
+            Volume(id="v1", device="/dev/sda1", type="ext4", mountpoint="/../../etc"),
+            Volume(id="v2", device="/dev/sdb1", type="ext4", mountpoint="/data/..\\..\\x/./y"),
+            Volume(id="v3", device="/dev/sdc1", type="ext4", label=".."),
+        ]
+        worker.archive_roots(volumes)
+        self.assertEqual(
+            [volume.archive_root for volume in volumes], ["__/__/etc", "data/__/__/x/_/y", "volumes/__"]
+        )
+
     def test_a_selection_drops_what_a_selected_folder_holds(self) -> None:
         volume = Volume(id="v1", device="/dev/sda1", type="ext4")
         other = Volume(id="v2", device="/dev/sdb1", type="ext4")
