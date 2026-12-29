@@ -24,9 +24,10 @@ Usage: sys-protect-instance COMMAND
 
   build-image PACKAGE.deb IMAGE   Build the image from a release's sys-protect-server_amd64.deb
   create NAME --image IMAGE --url https://NAME.example.com --listen ADDRESS:PORT --proxies ADDRESS[,...]
-         --mongodb-uri-file FILE [--memory 2g] [--cpus 2]
+         --mongodb-uri-file FILE [--memory 2g] [--cpus 2] [--portal-key KEY]
                                   Make an instance and start it. FILE holds the address of a database of its own, with
-                                  an account that can use only that one; - reads it from the standard input
+                                  an account that can use only that one; - reads it from the standard input. With the
+                                  portal's public key, its users sign in from there, and no first password is made
   update NAME --image IMAGE       Restart an instance with another image
   start|stop|status NAME
   list
@@ -233,7 +234,7 @@ build_image() {
 }
 
 create() {
-  local name="${1:-}" image="" url="" listen="" proxies="" uri_file="" memory=2g cpus=2 uri database password folder uid gid
+  local name="${1:-}" image="" url="" listen="" proxies="" uri_file="" memory=2g cpus=2 portal_key="" uri database password folder uid gid
   check_name "${name}"
   shift
   while (($#)); do
@@ -246,6 +247,7 @@ create() {
       --mongodb-uri-file) uri_file="$2" ;;
       --memory) memory="$2" ;;
       --cpus) cpus="$2" ;;
+      --portal-key) portal_key="$2" ;;
       *) die "Unknown option $1." ;;
     esac
     shift 2
@@ -257,6 +259,7 @@ create() {
   [[ "${proxies}" =~ ^[0-9a-fA-F.:/,]+$ ]] || die "--proxies must be addresses or networks separated by commas."
   [[ "${memory}" =~ ^[0-9]+[mg]$ ]] || die "--memory must be like 2g or 1500m."
   [[ "${cpus}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "--cpus must be a number."
+  [[ -z "${portal_key}" || "${portal_key}" =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "--portal-key must be 32 bytes in base64."
   [[ ! -e "${ETC}/instances/${name}" ]] || die "Instance ${name} exists already."
   [[ ! -e "${DATA}/${name}" ]] || die "${DATA}/${name} is left of an earlier instance. Move it away first."
   ! grep -rqsx "LISTEN=${listen//./\\.}" "${ETC}/instances" || die "Another instance listens on ${listen}."
@@ -286,9 +289,13 @@ print("".join(secrets.choice(string.ascii_letters + string.digits) for _ in rang
     [[ ! -f "${ETC}/public/public.crt" ]] || echo "ABR_TLS_PUBLIC_CERT_FILE=/etc/sys-protect/public/public.crt"
     echo "MONGODB_URI=${uri}"
     echo "MONGODB_DB_NAME=${database}"
-    # The first administrator, made while the instance has no users
-    echo "ABR_BOOTSTRAP_ADMIN_USER=admin"
-    echo "ABR_BOOTSTRAP_ADMIN_PASSWORD=${password}"
+    if [[ -n "${portal_key}" ]]; then
+      echo "ABR_PORTAL_PUBLIC_KEY=${portal_key}"
+    else
+      # The first administrator, made while the instance has no users
+      echo "ABR_BOOTSTRAP_ADMIN_USER=admin"
+      echo "ABR_BOOTSTRAP_ADMIN_PASSWORD=${password}"
+    fi
   } > "${ETC}/instances/${name}/server.env"
   printf 'IMAGE=%s\nLISTEN=%s\nMEMORY=%s\nCPUS=%s\n' "${image}" "${listen}" "${memory}" "${cpus}" > "${ETC}/instances/${name}/instance.conf"
 
@@ -298,6 +305,10 @@ print("".join(secrets.choice(string.ascii_letters + string.digits) for _ in rang
     systemctl enable --quiet --now "$(unit "${name}").service"
   fi
   echo "Instance ${name}: ${url}"
+  if [[ -n "${portal_key}" ]]; then
+    echo "  Its users sign in from the portal."
+    return
+  fi
   echo "  User:      admin"
   echo "  Password:  ${password}"
   echo "  (With the database of an earlier instance, its users and their passwords stay as they were.)"
@@ -355,7 +366,10 @@ main() {
     build-image) build_image "$@" ;;
     create|update|remove|prepare|run|release) "${command}" "$@" ;;
     serve-mounts) serve_mounts "$@" ;;
-    start|stop|status) existing "${1:-}"; systemctl "${command}" "$(unit "$1").service" ;;
+    # A stopped instance stays stopped when the machine starts again.
+    start) existing "${1:-}"; systemctl enable --quiet --now "$(unit "$1").service" ;;
+    stop) existing "${1:-}"; systemctl disable --quiet --now "$(unit "$1").service" ;;
+    status) existing "${1:-}"; systemctl status "$(unit "$1").service" ;;
     list|firewall) "${command}" ;;
     *) usage >&2; exit 2 ;;
   esac

@@ -46,6 +46,7 @@ API_VERSION_HEADER = "X-ABR-API-Version"
 
 import uvicorn
 
+from python.srv.services import portal_sign_in
 from python.srv.services.engine import inventory_tree, system_info
 
 from .api import agents as agents_api
@@ -267,6 +268,7 @@ async def lifespan(_: FastAPI):
 
     try:
         edition.check()
+        portal_sign_in.public_key()
         try:
             server_identity.check_catalog_database()
         except server_identity.CatalogDatabaseMissing as exc:

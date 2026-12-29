@@ -354,7 +354,8 @@ def record_request(
     request_body = _json_body(body)
     response = _json_body(response_body) if exc is None else {}
 
-    if function_id == "auth.login":
+    # A sign-in from the portal names its user itself.
+    if function_id == "auth.login" and context is None:
         # Only the first step of a sign-in with a code: the second request says
         # how it ended, and every ordinary sign-in would read as a failure.
         if getattr(exc, "code", None) == "totp_required":
