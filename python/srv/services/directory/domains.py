@@ -156,6 +156,9 @@ def _settings(payload: Mapping[str, Any], current: Mapping[str, Any]) -> dict[st
     moved = [field for field in _CONNECTION_FIELDS if record.get(field) != current.get(field)]
     if (record["metadata"].get(lan_route.DEVICE)) != (current.get("metadata") or {}).get(lan_route.DEVICE):
         moved.append("agent_id")
+    # Whoever confirms a certificate decides who is given the password, just as one who names the server does
+    if record["certificate_sha256"] and record["certificate_sha256"] != current.get("certificate_sha256"):
+        moved.append("certificate_sha256")
     if password:
         record["password"] = encrypt_secret(password)
     elif moved:
@@ -406,15 +409,20 @@ class _AgentIndex:
     """The agents by the DNS names their machines report."""
 
     def __init__(self) -> None:
-        self._by_name: dict[str, dict[str, Any]] = {}
+        self._by_name: dict[str, list[dict[str, Any]]] = {}
         for record in sorted(catalog_records(AGENTS), key=lambda item: str(item.get("last_seen_at") or "")):
             host, domain = str(record.get("hostname") or "").lower(), str(record.get("domain") or "").lower()
             if domain:
-                # The one heard from last wins, of two records of one name
-                self._by_name[f"{host}.{domain}"] = record
+                self._by_name.setdefault(f"{host}.{domain}", []).append(record)
+
+    def all_of(self, computer: Mapping[str, Any], domain: str) -> list[dict[str, Any]]:
+        names = {dns_name_of(computer, domain), f"{computer['name']}.{domain}".lower()}
+        return [record for name in sorted(names) for record in self._by_name.get(name, [])]
 
     def agent_of(self, computer: Mapping[str, Any], domain: str) -> dict[str, Any] | None:
-        return self._by_name.get(dns_name_of(computer, domain)) or self._by_name.get(f"{computer['name']}.{domain}".lower())
+        """Of several that say they are the computer, the one heard from last: good for showing, not for trusting it."""
+        found = self.all_of(computer, domain)
+        return max(found, key=lambda item: str(item.get("last_seen_at") or "")) if found else None
 
 
 def agents_of(record: Mapping[str, Any], computers: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -425,3 +433,9 @@ def agents_of(record: Mapping[str, Any], computers: Iterable[Mapping[str, Any]])
         for computer in computers
         if (found := index.agent_of(computer, record["name"])) is not None
     }
+
+
+def claimed_twice(record: Mapping[str, Any], computers: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The computers that more than one agent says it is."""
+    index = _AgentIndex()
+    return [computer["name"] for computer in computers if len(index.all_of(computer, record["name"])) > 1]
