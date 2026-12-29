@@ -2249,12 +2249,14 @@ class FileDownloadLinkDTO(_LenientModel):
 class SystemVersionDTO(_LenientModel):
     product: DocStr = None
     version: DocStr = None
+    edition: DocStr = Field(default=None, description="appliance or cloud")
     cli_binary: DocStr = None
 
 
 class SystemInfoDTO(_LenientModel):
     product: DocStr = None
     version: DocStr = None
+    edition: DocStr = Field(default=None, description="appliance or cloud")
     hostname: DocStr = None
     os: DocStr = None
     kernel: DocStr = None

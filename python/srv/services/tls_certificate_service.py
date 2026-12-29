@@ -32,13 +32,15 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, padding, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from python.srv.core import tls_bootstrap
+from python.srv.core import edition, tls_bootstrap
 from python.srv.core.tls_renewal import load_into_live_context
 from python.srv.core.server_defaults import env_int
 from python.srv.core.utils import utc_now
 from python.srv.services.api_errors import ApiError, api_error
 
 logger = logging.getLogger(__name__)
+
+PUBLIC_CERT_ENV = "ABR_TLS_PUBLIC_CERT_FILE"
 
 SOURCE_GENERATED = "generated"
 SOURCE_ADMINISTRATOR = "administrator"
@@ -80,6 +82,22 @@ def _active_tls() -> _LiveTls:
     # context to reload them into.
     cert_path, key_path = tls_bootstrap.default_cert_paths()
     return _LiveTls(cert_path=cert_path, key_path=key_path, ssl_context=None)
+
+
+def _presented_tls() -> _LiveTls:
+    """What clients see: this server's certificate, or that of the load balancer which ends their connections."""
+    public = os.environ.get(PUBLIC_CERT_ENV, "").strip()
+    tls = _active_tls()
+    return _LiveTls(cert_path=Path(public), key_path=tls.key_path, ssl_context=None) if public else tls
+
+
+def _refuse_provider_certificate() -> None:
+    if edition.is_cloud() or os.environ.get(PUBLIC_CERT_ENV, "").strip():
+        raise api_error(
+            409,
+            "certificate_managed_by_provider",
+            "The certificate of this address belongs to the load balancer in front of this server and is changed there",
+        )
 
 
 # --------------------------------------------------------------------- read --
@@ -157,7 +175,7 @@ def live_certificate_path() -> Path | None:
 
 
 def _served_leaf() -> x509.Certificate:
-    tls = _active_tls()
+    tls = _presented_tls()
     with tls_bootstrap.TLS_FILES_LOCK:
         try:
             return x509.load_pem_x509_certificate(tls.cert_path.read_bytes())
@@ -184,6 +202,8 @@ def appliance_names() -> list[str]:
 
 
 def _appliance_names() -> list[str]:
+    if public := edition.public_host():
+        return [public]
     names: set[str] = set()
     try:
         for name in (socket.gethostname(), socket.getfqdn()):
@@ -306,7 +326,7 @@ def _describe(tls: _LiveTls) -> dict[str, Any]:
 
 def get_certificate() -> dict[str, Any]:
     with tls_bootstrap.TLS_FILES_LOCK:
-        return _describe(_active_tls())
+        return _describe(_presented_tls())
 
 
 # ------------------------------------------------------------------ install --
@@ -643,6 +663,7 @@ def install_certificate(
     *,
     installed_by: str | None = None,
 ) -> dict[str, Any]:
+    _refuse_provider_certificate()
     try:
         chain = _parse_chain(certificate_pem)
         key = _parse_private_key(private_key_pem, passphrase)
@@ -707,6 +728,7 @@ def install_certificate(
 
 
 def revert_to_generated_certificate(*, requested_by: str | None = None) -> dict[str, Any]:
+    _refuse_provider_certificate()
     with tls_bootstrap.TLS_FILES_LOCK:
         tls = _active_tls()
         current = _describe(tls)

@@ -66,7 +66,7 @@ from .api import users as users_api
 from .api.body_limit import MAX_REQUEST_BODY_BYTES, BodyLimitMiddleware
 from .api.dashboard import router as dashboard_router
 from .api.schemas import HealthDTO
-from .core import tls_bootstrap, tls_renewal
+from .core import edition, tls_bootstrap, tls_renewal
 from .core.job_scheduler import JobScheduler
 from .core.mongo_db_wrapper import (
     AGENT_TOKENS,
@@ -262,6 +262,7 @@ async def lifespan(_: FastAPI):
     logger.info("BackupServer is starting up. Initializing resources...")
 
     try:
+        edition.check()
         try:
             server_identity.check_catalog_database()
         except server_identity.CatalogDatabaseMissing as exc:
@@ -399,10 +400,11 @@ async def lifespan(_: FastAPI):
 
         auth_service.bootstrap_admin_if_needed()
 
-        try:
-            initial_repository.create_initial_repository_at_startup()
-        except Exception:
-            logger.exception("Could not check the Initial Repo; continuing startup.")
+        if not edition.is_cloud():
+            try:
+                initial_repository.create_initial_repository_at_startup()
+            except Exception:
+                logger.exception("Could not check the Initial Repo; continuing startup.")
 
         repository_shares.restore_shares_in_background()
         agent_tunnel.start(asyncio.get_running_loop())
@@ -756,6 +758,8 @@ if __name__ == "__main__":
         # and those who use them watch themselves. What goes through them is encrypted or compressed already.
         ws_ping_interval=None,
         ws_per_message_deflate=False,
+        proxy_headers=bool(edition.trusted_proxies()),
+        forwarded_allow_ips=edition.trusted_proxies(),
     )
     config.load()
     TLS_RUNTIME = TlsRuntime(cert_path=cert_path, key_path=key_path, ssl_context=config.ssl)

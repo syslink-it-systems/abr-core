@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from python.srv.core.edition import is_cloud
 from python.srv.core.mongo_db_wrapper import (
     REPOSITORIES,
     catalog_entries,
@@ -142,6 +143,14 @@ def create_repository_record(
         path = address
     if repo_type == "smb" and not path and record_id is None and not (metadata_flags or {}).get("support_hyperv"):
         return _create_managed_smb_repository(payload, name=name, server=server, share=share, username=username, password=password)
+    if repo_type != "s3" and is_cloud() and not (metadata_flags or {}).get("managed_mount"):
+        raise api_error(
+            422,
+            "not_in_cloud",
+            "In the cloud edition backups go to S3 storage or to an SMB share (type smb, with server, share, username "
+            "and password), not to a folder of the server",
+            repo_type=repo_type,
+        )
     if not (metadata_flags or {}).get("managed_mount"):
         repository_checks._refuse_device_with_path({**payload, "type": repo_type})
     if is_file_repository({"type": repo_type}):

@@ -12,6 +12,7 @@ import socket
 from pathlib import Path
 from typing import Any
 
+from python.srv.core.edition import edition
 from python.srv.core.mongo_db_wrapper import (
     BACKUPS,
     DATABASE_NOT_CONFIGURED,
@@ -101,6 +102,7 @@ def system_version() -> dict[str, Any]:
     return {
         "product": PRODUCT_NAME,
         "version": product_version(),
+        "edition": edition(),
         "cli_binary": "abr",
     }
 
@@ -164,6 +166,7 @@ def system_info() -> dict[str, Any]:
     return {
         "product": PRODUCT_NAME,
         "version": product_version(),
+        "edition": edition(),
         "hostname": socket.gethostname() or None,
         "os": _linux_os_pretty_name(),
         "kernel": platform.release() or None,

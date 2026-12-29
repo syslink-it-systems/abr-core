@@ -60,6 +60,12 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- Cloud edition, first stage: with `ABR_EDITION=cloud` the server runs as one customer's instance on a machine shared
+  with others. `sys-protect-instance` runs each in a container with an account, a network, a database and a mounts
+  broker of its own. See [Instances of the cloud edition](doc/CloudInstances.md). An appliance is unchanged.
+  - `ABR_PUBLIC_URL`, `ABR_TRUSTED_PROXIES` and `ABR_TLS_PUBLIC_CERT_FILE` are for a server behind a load balancer or a
+    reverse proxy, also for an appliance.
+  - `GET /api/v1/system/version` and `GET /api/v1/system/info` say `edition`.
 - A server on the internet reaches storage and hypervisors in a private network through a Windows machine there with
   `abr-agent` 1.5.0. The agent keeps a WebSocket open to the server's HTTPS port, so 443 of the server is the only port,
   and nothing is opened in the private network. See [A server on the internet](doc/WindowsAgent.md#a-server-on-the-internet).
