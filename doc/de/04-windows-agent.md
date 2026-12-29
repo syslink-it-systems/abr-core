@@ -97,8 +97,8 @@ Bei einem älteren Agent installieren Sie die neue Datei darüber.
 ## Sicherheit
 
 - Das Anmelde-Token in der MSI-Datei meldet bis zum Ablauf beliebig viele Rechner an. Windows behält eine Kopie der Datei,
-  die auch normale Benutzer lesen können. Widerrufen Sie das Token, sobald alle Rechner angemeldet sind. Angemeldete Agents
-  brauchen es nicht mehr.
+  die auch normale Benutzer lesen können. Nach sieben Tagen läuft es ab. Früher widerrufen lässt es sich bisher nur über
+  die API (`DELETE /api/v1/agents/registration-tokens/{id}`). Angemeldete Agents brauchen es nicht mehr.
 - Ein Rechner, dessen Agent online ist, lässt sich nicht ein zweites Mal anmelden. Nach einer Neuinstallation ohne die alten
   Daten klappt die Anmeldung, sobald der alte Agent 90 Sekunden still war.
 - Der Agent schreibt bei einer Wiederherstellung nicht durch Ordner-Verknüpfungen, die normale Benutzer ändern können. Solche
