@@ -117,6 +117,8 @@ VDDK, or a vCenter or Hyper-V endpoint.
   end-to-end lab flow.
 - [Server state recovery](doc/ServerStateRecovery.md) - recovering the catalog
   after a server loss.
+- [Active Directory](doc/ActiveDirectory.md) - listing the computers of a
+  domain, installing the agent on them and taking them into a backup job.
 - [Hyper-V backup and recovery](doc/HyperVBackup.md) - what Hyper-V backup and
   recovery need from the host, how they run, and what to check when they fail.
 - [Proxmox VE backup and recovery](doc/ProxmoxBackup.md) - what Proxmox VE backup

@@ -21,6 +21,8 @@ and file-backup jobs back up folders of a machine into a repository, from which 
 3. The service starts, signs up with the token and from then on reports in every 30 seconds. The machine appears in
    the inventory with its volumes, online while it reports and offline after three missed reports.
 
+For the computers of a domain, the server can install the agent itself, see [Active Directory](ActiveDirectory.md).
+
 A registration token signs up any number of machines until it expires (7 days unless the console asks for 1 to 30)
 and can be revoked earlier. A machine that signs up again, after a reinstall, keeps its place in the inventory and gets
 a new key. Removing an agent from the inventory stops its key; the program stays installed until it is uninstalled.
