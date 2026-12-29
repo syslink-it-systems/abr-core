@@ -5,8 +5,8 @@ in a container on a machine that holds many of them. A load balancer in front se
 machine that runs the instance. The appliance is the same server without any of this, and `ABR_EDITION=appliance` is
 the default.
 
-This is the first stage. Partners, customers and the console that manages them are not part of it: an operator makes the
-instances with `sys-protect-instance`. Moving an instance to another machine is not automated either.
+An operator makes the instances with `sys-protect-instance`, by hand or through the provider's portal, which is not part
+of this repository. Moving an instance to another machine is not automated yet.
 
 ## What is different in an instance
 
@@ -16,6 +16,7 @@ instances with `sys-protect-instance`. Moving an instance to another machine is 
 | `ABR_PUBLIC_URL` | The customer's address, like `https://customer.cloud.example.com`. Agents are installed with it and are told no other. Required. |
 | `ABR_TRUSTED_PROXIES` | The load balancers. Only their `X-Forwarded-For` is believed, for the limits on failed sign-ins and the audit log. |
 | `ABR_TLS_PUBLIC_CERT_FILE` | The certificate the load balancer presents, without its key. Agents pin it, and the instance signs it for them when it changes. |
+| `ABR_PORTAL_PUBLIC_KEY` | The Ed25519 public key of the provider's portal, 32 bytes in base64. Its users then sign in from the portal, and no first administrator is made. |
 
 A server that is told another edition than these two, or an instance without its public address, does not start.
 
@@ -67,6 +68,18 @@ Only the load balancer should reach that port.
 settings aside in `/var/lib/sys-protect-cloud/.removed`.
 An instance made with the database of an earlier one keeps that one's users and passwords. The passwords it stored for
 storage and hypervisors need the earlier instance's key too, from its `data` folder.
+
+## Sign-in from the provider's portal
+
+With `--portal-key KEY`, `create` makes no first password. The portal opens the console at `/portal-sign-in#ticket=TICKET`,
+and the console exchanges the ticket for a session with `POST /api/v1/auth/portal`. A ticket is
+`BASE64URL(CLAIMS).BASE64URL(SIGNATURE)`, with an Ed25519 signature over `sys-protect-portal-sign-in:v1`, a line feed and
+the claims, a JSON object: `aud` (the instance's `ABR_PUBLIC_URL`), `sub` (the portal's ID of the user), `email`, `name`,
+`iat` and `exp` (at most 60 seconds apart) and `jti`. It works once.
+
+The first ticket of a person makes a user here, `portal.` and their e-mail address, as an Administrator without a
+password. The customer sees these users, finds their sign-ins in the audit log, and can disable them or give them another
+role, which the next ticket does not change. Deleting one does not keep the person out: the next ticket makes a new one.
 
 ## The load balancer
 

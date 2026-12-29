@@ -36,7 +36,7 @@ from python.srv.core.mongo_db_wrapper import (
 from python.srv.core.server_defaults import env_int
 from python.srv.core.utils import utc_now
 
-from . import rbac, role_service, two_factor
+from . import portal_sign_in, rbac, role_service, two_factor
 from .api_errors import ApiError, api_error
 from .attempt_limiter import Attempt, AttemptLimiter, TooManyAttempts, client_network
 
@@ -532,13 +532,7 @@ def login(
             attempt.failed = True
             raise api_error(401, "invalid_credentials", "Invalid username or password.")
 
-    if not rbac.is_enabled(user):
-        raise api_error(403, "account_disabled", "This account is disabled. Ask an Administrator to enable it.")
-    if rbac.role_id_of(user) is None:
-        raise api_error(
-            403, "role_invalid", "This account has no valid role. Ask an Administrator to assign one.",
-            role=user.get("role"),
-        )
+    _ensure_may_sign_in(user)
 
     client = "web" if client_type == "web" else "cli"
 
@@ -555,7 +549,23 @@ def login(
         user = _use_second_factor(user, totp_code, recovery_code, status=401)
     _ATTEMPTS.clear(sign_in_key, proof_key)
     _rehash_after_sign_in(user, password)
+    return {
+        **_open_session(user, client, duration_seconds),
+        **({"recovery_codes_left": len(user.get("totp_recovery") or [])} if used_recovery_code else {}),
+    }
 
+
+def _ensure_may_sign_in(user: dict[str, Any]) -> None:
+    if not rbac.is_enabled(user):
+        raise api_error(403, "account_disabled", "This account is disabled. Ask an Administrator to enable it.")
+    if rbac.role_id_of(user) is None:
+        raise api_error(
+            403, "role_invalid", "This account has no valid role. Ask an Administrator to assign one.",
+            role=user.get("role"),
+        )
+
+
+def _open_session(user: dict[str, Any], client: str, duration_seconds: int | None = None) -> dict[str, Any]:
     now = _now_dt()
     token = secrets.token_urlsafe(32)
     session = {
@@ -576,8 +586,48 @@ def login(
         **_session_expiry(session),
         "user": _public_user(user),
         "permissions": rbac.allowed_functions(user["role"]),
-        **({"recovery_codes_left": len(user.get("totp_recovery") or [])} if used_recovery_code else {}),
     }
+
+
+def _free_portal_name(email: str) -> str:
+    """A name the portal's user can have here: an e-mail address has characters that a name has not."""
+    base = "portal." + (re.sub(r"[^A-Za-z0-9._-]+", "-", email).strip("-") or "user")[:MAX_USER_NAME_LENGTH - 12]
+    name, number = base, 2
+    while _find_user_by_name(name) is not None:
+        name, number = f"{base}-{number}", number + 1
+    return name
+
+
+def user_of_portal_ticket(ticket: str) -> dict[str, Any]:
+    """The user here of the portal's user a ticket is for, made the first time. Uses the ticket up."""
+    person = portal_sign_in.redeem(ticket)
+    with _USER_CHANGE_LOCK:
+        user = next((user for user in catalog_records(USERS) if user.get("portal_id") == person.portal_id), None)
+        if user is None:
+            now = utc_now()
+            user = {
+                "id": str(uuid4()),
+                "name": _free_portal_name(person.email),
+                "fullName": person.full_name,
+                "role": rbac.ADMINISTRATOR,
+                "enabled": True,
+                # No password matches this, so only the portal signs this user in
+                "passwd": "",
+                "portal_id": person.portal_id,
+                "created_at": now,
+                "updated_at": now,
+                "password_policy_exempt": False,
+            }
+            persist_user(user)
+        elif person.full_name and user.get("fullName") != person.full_name:
+            user = {**user, "fullName": person.full_name, "updated_at": utc_now()}
+            persist_user(user)
+    return user
+
+
+def open_portal_session(user: dict[str, Any]) -> dict[str, Any]:
+    _ensure_may_sign_in(user)
+    return _open_session(user, "web")
 
 
 def _ensure_own_password(user: dict[str, Any], password: str) -> None:
@@ -795,6 +845,10 @@ def authenticate(token: str | None, *, background: bool = False) -> dict[str, An
 
 def bootstrap_admin_if_needed() -> None:
     if USERS:
+        return
+    if portal_sign_in.public_key() is not None:
+        # The portal signs the first user in. The default password must open no server on the internet.
+        LOGGER.info("No first user is made: users sign in from the provider's portal.")
         return
     password = os.getenv("ABR_BOOTSTRAP_ADMIN_PASSWORD")
     if not password:

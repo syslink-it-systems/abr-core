@@ -72,6 +72,8 @@ All notable changes to this project are documented in this file.
   - `ABR_PUBLIC_URL`, `ABR_TRUSTED_PROXIES` and `ABR_TLS_PUBLIC_CERT_FILE` are for a server behind a load balancer or a
     reverse proxy, also for an appliance.
   - `GET /api/v1/system/version` and `GET /api/v1/system/info` say `edition`.
+  - With `ABR_PORTAL_PUBLIC_KEY`, users of the provider's portal sign in with a signed ticket that works once
+    (`POST /api/v1/auth/portal`), and no first user with a default password is made.
 - A server on the internet reaches storage and hypervisors in a private network through a Windows machine there with
   `abr-agent` 1.5.0. The agent keeps a WebSocket open to the server's HTTPS port, so 443 of the server is the only port,
   and nothing is opened in the private network. See [A server on the internet](doc/WindowsAgent.md#a-server-on-the-internet).

@@ -6,7 +6,7 @@ from __future__ import annotations
 from fastapi import Depends, Request
 from pydantic import BaseModel, Field
 
-from python.srv.services import audit_service, auth_service
+from python.srv.services import audit_service, auth_service, portal_sign_in
 
 from ._routing import build_router, register
 from .auth_guard import require_session
@@ -53,6 +53,13 @@ class LoginRequest(BaseModel):
     recovery_code: str | None = Field(default=None, description=RECOVERY_CODE)
 
 
+class PortalLoginRequest(BaseModel):
+    ticket: str = Field(
+        max_length=portal_sign_in.MAX_TICKET_LENGTH,
+        description="What the provider's portal signed for this server: valid for a minute, and once",
+    )
+
+
 class ChangePasswordRequest(BaseModel):
     current_password: str
     new_password: str
@@ -86,6 +93,20 @@ def login(payload: LoginRequest, request: Request) -> LoginResult:
         recovery_code=payload.recovery_code,
         client_address=request.client.host if request.client else None,
     )
+
+
+def login_from_portal(payload: PortalLoginRequest, request: Request) -> LoginResult:
+    """Sign in a user of the provider's portal, in the cloud edition. The portal has checked their password and second
+    factor. The first time, the user is made here, as an Administrator without a password; an Administrator can change
+    the role or disable the user."""
+    user = auth_service.user_of_portal_ticket(payload.ticket)
+    context = audit_service.AuditContext(
+        "auth.login", user=user["name"], user_id=user["id"], role=user.get("role"), details={"portal": True}
+    )
+    request.state.audit = context
+    result = auth_service.open_portal_session(user)
+    context.auth_session_id = audit_service.auth_session_ref(result["token"])
+    return result
 
 
 def logout(session: dict = Depends(require_session)) -> LogoutResult:
@@ -148,6 +169,7 @@ def whoami(session: dict = Depends(require_session)) -> WhoAmIResult:
 
 register(router, [
     ("/login", login, ["POST"], "auth.login"),
+    ("/portal", login_from_portal, ["POST"], "auth.login"),
     ("/logout", logout, ["POST"], "auth.logout"),
     ("/change-password", change_password, ["POST"], "auth.change_password"),
     ("/session/duration", extend_session, ["PUT"], "auth.extend_session"),
