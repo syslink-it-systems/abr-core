@@ -34,8 +34,8 @@ a new key. Removing an agent from the inventory stops its key; the program stays
 - The server keeps SHA-256 digests of registration tokens and agent keys, never the values. The token is shown once,
   when it is made.
 - A token signs up any machine until it expires, and stays in the MSI that has it written in, of which Windows keeps a
-  copy that users of the machine can read. Make one that is valid for a day when that is enough, and revoke it over
-  the API when the machines are signed up; agents that have signed up do not need it any more.
+  copy that users of the machine can read. Make one that is valid for a day when that is enough, and revoke it
+  when the machines are signed up (Inventory → Windows Client / Server → the key button); agents that have signed up do not need it any more.
 - A sign-up does not replace an agent that is online, unless it comes from that agent itself (`agent_online`): the token
   and the machine's ID alone do not give anyone its orders. An agent installed anew without its data signs up once the
   old one has been silent for 90 seconds.
