@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 SYSTEM_LOG_DIR = "/var/log/altastor-backup"
 COMPONENT_LOG_SUBDIRS = {"srv": "server", "cli": "cli"}
 
-_REDACTED_ENV_KEYS = ("ABR_BOOTSTRAP_ADMIN_PASSWORD",)
+_REDACTED_ENV_KEYS = ("ABR_BOOTSTRAP_ADMIN_PASSWORD", "ABR_BOOTSTRAP_ADMIN_PASSWORD_HASH")
 _MONGODB_CREDENTIALS_PATTERN = re.compile(r"(mongodb(?:\+srv)?://)[^/@\s]+@")
 REDACTED_VALUE = "********"
 

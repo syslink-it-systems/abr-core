@@ -45,7 +45,7 @@ def _caller(acting_user_id: str | None) -> tuple[str | None, str | None]:
 
 def users_holding(role_id: str) -> list[dict[str, Any]]:
     return sorted(
-        (user for user in catalog_records(USERS) if user.get("role") == role_id),
+        (user for user in catalog_records(USERS) if user.get("role") == role_id and not user.get("portal_id")),
         key=lambda user: str(user.get("name") or "").lower(),
     )
 
