@@ -53,6 +53,9 @@ jobs:
       - name: An administrator and remote management, as Windows Server has it
         run: |
           Enable-PSRemoting -Force -SkipNetworkProfileCheck
+          $certificate = New-SelfSignedCertificate -DnsName localhost -CertStoreLocation Cert:\LocalMachine\My
+          Get-ChildItem WSMan:\localhost\Listener | Where-Object Keys -contains 'Transport=HTTPS' | Remove-Item -Recurse
+          New-Item WSMan:\localhost\Listener -Transport HTTPS -Address * -CertificateThumbPrint $certificate.Thumbprint -Force
           net user rollout 'R0llout!Pass-9' /add
           net localgroup Administrators rollout /add
           net user nobody 'N0body!Pass-9' /add

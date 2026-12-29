@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import tempfile
 import time
+import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -163,6 +164,18 @@ class CertificateTests(DirectoryCase):
         self.assertEqual(added["certificate_sha256"], fingerprint.replace(":", ""))
         self.assertEqual(self.controller.sign_ins, [USER])
 
+    def test_confirming_another_certificate_takes_the_password_again(self) -> None:
+        error = self.refused(
+            self.call("POST", "", **self.request(security="ldaps")), 409, "directory_certificate_untrusted"
+        )
+        fingerprint = error["details"]["certificate_sha256"]
+        added = self.add(security="ldaps", certificate_sha256=fingerprint)
+        path = f"/{added['id']}"
+        self.refused(self.call("PATCH", path, certificate_sha256="AB" * 32), 422, "directory_password_required")
+        self.assertEqual(self.controller.sign_ins, [USER])
+        same = self.call("PATCH", path, certificate_sha256=fingerprint)
+        self.assertEqual(same.status_code, 200, same.text)
+
     def test_another_certificate_than_the_confirmed_one_gets_no_password(self) -> None:
         self.refused(
             self.call("POST", "", **self.request(security="ldaps", certificate_sha256="AB" * 32)),
@@ -266,6 +279,16 @@ class RolloutTests(DirectoryCase):
         row = self.computers(self.directory)["FS01"]
         self.assertEqual((row["agent"]["status"], [job["name"] for job in row["jobs"]]), ("online", ["Server"]))
 
+    def test_no_agent_goes_into_the_job_while_two_say_they_are_the_computer(self) -> None:
+        self.sign_up("FS01")
+        token = agents.create_registration_token()["token"]
+        machine = {**MACHINE, "hostname": "fs01", "domain": "corp.example", "machine_id": "id-other", "token": token}
+        other = self.client.post("/agent/v1/register", json=machine).json()["agent_id"]
+        error = self.refused(self.protect("FS01", job_id=self.job), 409, "directory_agent_ambiguous")
+        self.assertEqual((error["details"]["computers"], self.members()), (["FS01"], []))
+        self.client.delete(f"/api/v1/agents/{other}", headers=self.headers(rbac.ADMINISTRATOR))
+        self.assertEqual(self.protect("FS01", job_id=self.job).json()["added_to_job"], 1)
+
     def test_an_agent_of_another_domain_is_not_the_computers(self) -> None:
         self.sign_up("FS01", domain="elsewhere.example")
         self.assertIsNone(self.computers(self.directory)["FS01"]["agent"])
@@ -348,3 +371,11 @@ class RolloutTests(DirectoryCase):
         self.sign_up("FS01", response.text.split("TOKEN=")[1].split("'")[0])
         self.assertEqual(self.members(), [])
         self.assertIsNotNone(self.computers(self.directory)["FS01"]["agent"])
+
+
+class RemoteManagementTests(unittest.TestCase):
+    def test_messages_are_sealed_over_http_and_https(self) -> None:
+        for port, tls in rollout.WINRM_PORTS:
+            client = rollout._client("fs01.corp.example", port, tls, ADMIN, ADMIN_PASSWORD, None)
+            self.addCleanup(client.close)
+            self.assertTrue(client.wsman.transport.wrap_required, port)

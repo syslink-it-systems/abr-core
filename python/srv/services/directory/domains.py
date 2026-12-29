@@ -27,7 +27,7 @@ from python.srv.core.mongo_db_wrapper import (
     delete_directory,
     persist_directory,
 )
-from python.srv.services import agent_tunnel, agents
+from python.srv.services import agent_tunnel
 from python.srv.services.api_errors import api_error
 
 from . import ldap_client
@@ -156,6 +156,9 @@ def _settings(payload: Mapping[str, Any], current: Mapping[str, Any]) -> dict[st
     moved = [field for field in _CONNECTION_FIELDS if record.get(field) != current.get(field)]
     if (record["metadata"].get(lan_route.DEVICE)) != (current.get("metadata") or {}).get(lan_route.DEVICE):
         moved.append("agent_id")
+    # Whoever confirms a certificate decides who is given the password, just as one who names the server does
+    if record["certificate_sha256"] and record["certificate_sha256"] != current.get("certificate_sha256"):
+        moved.append("certificate_sha256")
     if password:
         record["password"] = encrypt_secret(password)
     elif moved:
@@ -406,15 +409,20 @@ class _AgentIndex:
     """The agents by the DNS names their machines report."""
 
     def __init__(self) -> None:
-        self._by_name: dict[str, dict[str, Any]] = {}
+        self._by_name: dict[str, list[dict[str, Any]]] = {}
         for record in sorted(catalog_records(AGENTS), key=lambda item: str(item.get("last_seen_at") or "")):
             host, domain = str(record.get("hostname") or "").lower(), str(record.get("domain") or "").lower()
             if domain:
-                # The one heard from last wins, of two records of one name
-                self._by_name[f"{host}.{domain}"] = record
+                self._by_name.setdefault(f"{host}.{domain}", []).append(record)
+
+    def all_of(self, computer: Mapping[str, Any], domain: str) -> list[dict[str, Any]]:
+        names = {dns_name_of(computer, domain), f"{computer['name']}.{domain}".lower()}
+        return [record for name in sorted(names) for record in self._by_name.get(name, [])]
 
     def agent_of(self, computer: Mapping[str, Any], domain: str) -> dict[str, Any] | None:
-        return self._by_name.get(dns_name_of(computer, domain)) or self._by_name.get(f"{computer['name']}.{domain}".lower())
+        """Of several that say they are the computer, the one heard from last: good for showing, not for trusting it."""
+        found = self.all_of(computer, domain)
+        return max(found, key=lambda item: str(item.get("last_seen_at") or "")) if found else None
 
 
 def agents_of(record: Mapping[str, Any], computers: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -427,28 +435,7 @@ def agents_of(record: Mapping[str, Any], computers: Iterable[Mapping[str, Any]])
     }
 
 
-def list_computers(directory_id: str) -> list[dict[str, Any]]:
-    from . import rollout
-
-    record = resolve(directory_id)
-    computers = record.get("computers") or []
-    found = agents_of(record, computers)
-    jobs = rollout.jobs_by_agent()
-    inactive_before = _now() - INACTIVE_AFTER
-    listed = []
-    for computer in computers:
-        agent = found.get(computer["id"])
-        last_logon = _parse(computer.get("last_logon_at"))
-        listed.append({
-            **computer,
-            "inactive": last_logon is not None and last_logon < inactive_before,
-            "agent": _agent_summary(agent) if agent else None,
-            "jobs": jobs.get(agent["id"], []) if agent else [],
-            "install": rollout.install_view(record, computer["id"]) if agent is None else None,
-        })
-    return listed
-
-
-def _agent_summary(record: Mapping[str, Any]) -> dict[str, Any]:
-    shown = agents.agent_view(dict(record))
-    return {key: shown[key] for key in ("id", "hostname", "status", "agent_version")}
+def claimed_twice(record: Mapping[str, Any], computers: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The computers that more than one agent says it is."""
+    index = _AgentIndex()
+    return [computer["name"] for computer in computers if len(index.all_of(computer, record["name"])) > 1]

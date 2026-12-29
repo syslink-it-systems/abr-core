@@ -9,7 +9,7 @@ from fastapi.responses import Response
 from pydantic import Field
 
 from python.srv.services import rbac
-from python.srv.services.directory import domains, rollout
+from python.srv.services.directory import computers, domains, rollout
 
 from ._routing import build_router, register
 from .agents import _server_url, _thumbprint
@@ -44,7 +44,7 @@ class DirectoryRequest(_LenientModel):
     username: DocStr = Field(default=None, description="An ordinary account of the domain: name, user@domain or DOMAIN\\user")
     password: DocStr = Field(
         default=None, description="Its password. On an edit it is needed again when the domain, server, port, security, "
-        "account or device changes"
+        "account, confirmed certificate or device changes"
     )
     search_base: DocStr = Field(
         default=None, description="Only computers below this place, such as OU=Server,DC=firma,DC=local; empty for all"
@@ -169,7 +169,7 @@ def rescan_directory(directory_id: str) -> DirectoryDTO:
 
 def list_directory_computers(directory_id: str) -> DirectoryComputerList:
     """The computers the last scan found that are not disabled in the domain, with their agents and jobs."""
-    return {"items": domains.list_computers(directory_id)}
+    return {"items": computers.list_computers(directory_id)}
 
 
 def protect_directory_computers(
