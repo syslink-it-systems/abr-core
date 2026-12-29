@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Active Directory domains in the inventory (`/api/v1/directories`, `doc/ActiveDirectory.md`): the server lists the
+  computers of a domain, itself or through a device in its network, installs the agent on those chosen over WinRM and takes
+  them into a file-backup job. A startup script installs the agent by group policy.
+
 ### Changed
 
 - The product is named SYS-PROTECT in messages, e-mail and chat notifications, API documentation, the CLI, the

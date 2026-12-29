@@ -13,7 +13,7 @@ Stand: Version 26.12.3
 1. [Installation](01-installation.md): Voraussetzungen, Installation mit einem Befehl, erste Anmeldung
 2. [Repositories](02-repositories.md): wo die Backups liegen, NAS und SMB2, S3
 3. [Umgebungen verbinden](03-umgebungen.md): Hyper-V, VMware vCenter und ESXi, Proxmox VE
-4. [Windows-Rechner](04-windows-agent.md): Agent installieren und Dateien sichern
+4. [Windows-Rechner](04-windows-agent.md): Agent installieren, Active Directory einbinden und Dateien sichern
 5. [Backup-Jobs](05-backup-jobs.md): Backup-Modi, Zeitplan, Aufbewahrung, Group Backup
 6. [Wiederherstellung](06-wiederherstellung.md): ganze VMs, einzelne Dateien, Windows-Rechner
 7. [Betrieb](07-betrieb.md): Updates, Sicherung des Servers selbst, Benachrichtigungen, Benutzer
@@ -51,6 +51,7 @@ SYS-PROTECT ist in dieser Form neu. Noch nicht mit echten Systemen nachgewiesen 
 
 - Backup und Wiederherstellung mit den Backup-Modi und mit Group Backup auf Hyper-V, VMware und Proxmox VE
 - NAS, VMware, Hyper-V und Proxmox VE über ein Gerät, wenn der Server im Internet steht
+- Active Directory mit einem Domänencontroller von Microsoft (geprüft wurde mit Samba)
 - SMB-Repositories auf einem echten NAS (geprüft wurde mit Samba-Freigaben)
 
 Testen Sie deshalb in Ihrer Umgebung ein vollständiges Backup, ein weiteres im gewählten Modus und eine Wiederherstellung,

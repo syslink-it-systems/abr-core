@@ -6,7 +6,8 @@ Der SYS-PROTECT-Agent sichert **Ordner und Dateien** von Windows 10, Windows 11 
 vollständiges System: Aus einem Agent-Backup lässt sich Windows nicht neu aufsetzen.
 
 Der Agent baut alle Verbindungen selbst auf, über HTTPS (Port 443) zum Server. Auf dem Windows-Rechner muss kein Port
-offen sein, und der Server speichert keine Windows-Zugangsdaten.
+offen sein, und der Server speichert keine Zugangsdaten der
+Rechner.
 
 ## Agent installieren
 
@@ -31,6 +32,51 @@ bleiben erhalten. Ein Update des Servers aktualisiert die Agents nicht.
 | Incremental und Differential | 1.3.0 |
 | Neues Zertifikat und neue Adresse des Servers | 1.4.0 |
 | [Gerät für NAS und Hosts im LAN](02-repositories.md#speicher-im-lan-über-ein-gerät), wenn der Server im Internet steht | 1.5.0 |
+
+## Rechner aus Active Directory übernehmen
+
+Der Server liest die Rechner einer Domäne und nimmt die ausgewählten in einen Job auf. Wo der Agent fehlt, installiert er
+ihn vorher.
+
+**Domäne verbinden**
+
+1. **Inventory > Active Directory > Add domain** öffnen.
+2. **Domain** eintragen, zum Beispiel `firma.local`, dazu ein Konto und sein Passwort. Ein normales Domänenkonto reicht. Der
+   Server ändert nichts in der Domäne.
+3. Unter **Reached through** wählen, wie der Server die Domäne erreicht: **Directly from this server**, wenn er im selben Netz
+   steht. Steht er im Internet, wählen Sie einen Windows-Rechner im Netz der Domäne, auf dem der Agent ab Version 1.5.0
+   läuft.
+4. **Domain controller** nur ausfüllen, wenn der Domänenname dort nicht im DNS steht. **Only this OU** begrenzt die Liste auf
+   eine OU.
+5. **Connect** anklicken. Bei **LDAPS** zeigt der Server ein unbekanntes Zertifikat mit seinem Fingerabdruck. Vergleichen Sie
+   ihn mit dem auf dem Domänencontroller, bevor Sie zustimmen.
+
+**Rechner sichern**
+
+1. Domäne anklicken und die Rechner auswählen.
+2. Unter **File-backup job** den Job wählen. Er muss schon bestehen, darf aber noch ohne Rechner sein.
+3. Fehlt auf einem Rechner der Agent, ein Konto eintragen, das dort Administrator ist. Es wird nur für diese Installation
+   verwendet und nicht gespeichert.
+4. **Take into the backup** anklicken. Der Fortschritt steht in der Spalte **Agent**.
+
+Der Server installiert über WinRM (Port 5985 oder 5986). Das ist bei Windows Server eingeschaltet, bei Windows 10 und 11
+nicht.
+
+**Windows 10 und 11: mit einer Gruppenrichtlinie**
+
+1. Im Fenster der Domäne **Group policy script** herunterladen.
+2. Das Skript mit der neutralen `sys-protect-agent.msi` (**Download agent > Software deployment**) in einen Ordner legen, den
+   die Computerkonten lesen dürfen.
+3. Als PowerShell-Startskript in eine Gruppenrichtlinie eintragen (Computerkonfiguration > Richtlinien >
+   Windows-Einstellungen > Skripts > Starten) und mit der OU verknüpfen.
+4. Nach dem nächsten Start erscheinen die Rechner im Inventory. Wählen Sie sie dann in der Domäne aus, um sie in einen Job
+   aufzunehmen.
+
+Das Token im Skript gilt 30 Tage. Widerrufen Sie es, sobald alle Rechner angemeldet sind.
+
+Neue Rechner der Domäne erscheinen nach **Scan again** in der Liste. In einen Job kommen sie erst, wenn Sie sie auswählen.
+
+Details: [ActiveDirectory.md](../ActiveDirectory.md) (Englisch).
 
 ## Dateien sichern
 

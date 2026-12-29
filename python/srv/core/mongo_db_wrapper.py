@@ -49,6 +49,8 @@ SYSTEM_STATE: dict[str, dict[str, Any]] = {}
 # Backup agents on Windows clients and servers by ID, and the registration tokens they sign up with, by digest.
 AGENTS: dict[str, dict[str, Any]] = {}
 AGENT_TOKENS: dict[str, dict[str, Any]] = {}
+# Active Directory domains by ID, with the computers the last scan found
+DIRECTORIES: dict[str, dict[str, Any]] = {}
 
 TASK_LOCK = threading.Lock()
 CATALOG_LOCK = threading.RLock()
@@ -1274,3 +1276,25 @@ def delete_agent_token(digest: str) -> None:
         if db is not None:
             _run_db_write(lambda: db.delete("agent_tokens", "digest", digest))
         AGENT_TOKENS.pop(digest, None)
+
+
+def load_directories() -> dict[str, dict[str, Any]]:
+    return _load_by_key("directories", "id")
+
+
+def persist_directory(record: dict[str, Any]) -> None:
+    """The record holds the account's password encrypted (services/directory/domains.py), in memory too."""
+    normalized = _normalize_record(record)
+    with CATALOG_LOCK:
+        db = get_database()
+        if db is not None:
+            _run_db_write(lambda: db.upsert("directories", "id", normalized))
+        DIRECTORIES[normalized["id"]] = normalized
+
+
+def delete_directory(directory_id: str) -> None:
+    with CATALOG_LOCK:
+        db = get_database()
+        if db is not None:
+            _run_db_write(lambda: db.delete("directories", "id", directory_id))
+        DIRECTORIES.pop(directory_id, None)

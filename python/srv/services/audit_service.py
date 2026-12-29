@@ -26,6 +26,7 @@ from python.srv.core.logger_conf import redact_text
 from python.srv.core.mongo_db_wrapper import (
     AGENTS,
     BACKUPS,
+    DIRECTORIES,
     HYPERVISORS,
     JOBS,
     REPOSITORIES,
@@ -77,6 +78,7 @@ _PATH_TARGETS: dict[str, tuple[str, dict[str, dict[str, Any]] | None]] = {
     "role_id": ("role", None),
     "vm_id": ("vm", None),
     "agent_id": ("agent", AGENTS),
+    "directory_id": ("directory", DIRECTORIES),
 }
 
 

@@ -11,3 +11,6 @@ cryptography
 paramiko
 pyotp
 qrcode
+dnspython
+pyspnego
+sansldap

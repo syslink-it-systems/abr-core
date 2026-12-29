@@ -52,6 +52,7 @@ from .api import agents as agents_api
 from .api import audit as audit_api
 from .api import auth as auth_api
 from .api import backups as backups_api
+from .api import directories as directories_api
 from .api import inventories as inventories_api
 from .api import inventory_backups as inventory_backups_api
 from .api import jobs as jobs_api
@@ -74,6 +75,7 @@ from .core.mongo_db_wrapper import (
     BACKUPS,
     CATALOG_UNAVAILABLE_MESSAGE,
     CUSTOM_ROLES,
+    DIRECTORIES,
     HYPERVISORS,
     JOBS,
     REPOSITORIES,
@@ -87,6 +89,7 @@ from .core.mongo_db_wrapper import (
     load_agents,
     load_backups,
     load_custom_roles,
+    load_directories,
     load_jobs,
     load_registered_hypervisors,
     load_repositories,
@@ -121,6 +124,7 @@ from .services.api_errors import (
     normalize_http_exception,
     validation_error_payload,
 )
+from .services.directory import rollout
 
 # Total worker threads in the task pool. Backups among them are further capped by
 # MAX_CONCURRENT_BACKUPS so a small, MongoDB-co-located host stays responsive.
@@ -370,6 +374,8 @@ async def lifespan(_: FastAPI):
         AGENTS.update(load_agents())
         AGENT_TOKENS.clear()
         AGENT_TOKENS.update(load_agent_tokens())
+        DIRECTORIES.clear()
+        DIRECTORIES.update(load_directories())
         try:
             roled = auth_service.backfill_user_roles()
             if roled:
@@ -495,6 +501,7 @@ async def lifespan(_: FastAPI):
             flr_sessions.shutdown()
         except Exception:
             logger.exception("Could not close the open file-level restore sessions.")
+        rollout.stop()
         if TASK_POOL:
             logger.debug("Stopping task pool...")
             TASK_POOL.stop(wait=True)
@@ -672,6 +679,7 @@ for domain in (
     repositories_api,
     inventories_api,
     agents_api,
+    directories_api,
     jobs_api,
     inventory_backups_api,
     sessions_api,
