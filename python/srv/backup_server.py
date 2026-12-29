@@ -62,6 +62,7 @@ from .api import roles as roles_api
 from .api import sessions as sessions_api
 from .api import system as system_api
 from .api import users as users_api
+from .api.body_limit import MAX_REQUEST_BODY_BYTES, BodyLimitMiddleware
 from .api.dashboard import router as dashboard_router
 from .api.schemas import HealthDTO
 from .core import tls_bootstrap, tls_renewal
@@ -671,6 +672,8 @@ async def security_headers_middleware(request: Request, call_next):
         response.headers.setdefault(name, value)
     return response
 
+
+app.add_middleware(BodyLimitMiddleware, max_bytes=MAX_REQUEST_BODY_BYTES)
 
 # The last one added is the outermost, which this one has to be.
 app.add_middleware(restore_files_api.CutTransferMiddleware)

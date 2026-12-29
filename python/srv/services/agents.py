@@ -16,6 +16,7 @@ machine that signs up again, after a reinstall, keeps its agent record and recei
 from __future__ import annotations
 
 import hmac
+import logging
 import os
 import re
 import secrets
@@ -44,6 +45,8 @@ from python.srv.core.mongo_db_wrapper import (
 from python.srv.core.storage_tool import APP_ROOT, REPO_ROOT
 from python.srv.services import agent_trust, agent_tunnel
 from python.srv.services.api_errors import api_error
+
+logger = logging.getLogger(__name__)
 
 INVENTORY_TYPE = "windows-agent"
 INVENTORY_LABEL = "Windows Client / Server"
@@ -299,8 +302,7 @@ def _server_key(value: Any) -> str:
 
 
 def agent_view(record: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
-    last_seen = _parse(record.get("last_seen_at"))
-    online = last_seen is not None and ((now or _now()) - last_seen).total_seconds() <= OFFLINE_AFTER_SECONDS
+    online = _is_online(record, now or _now())
     return {
         "id": record["id"],
         "type": INVENTORY_TYPE,
@@ -374,6 +376,19 @@ def remove_agent(agent_id: str) -> dict[str, Any]:
     return {"id": agent_id, "removed": True}
 
 
+def _is_online(record: dict[str, Any], now: datetime) -> bool:
+    last_seen = _parse(record.get("last_seen_at"))
+    return last_seen is not None and (now - last_seen).total_seconds() <= OFFLINE_AFTER_SECONDS
+
+
+def _is_same_agent(record: dict[str, Any], payload: dict[str, Any]) -> bool:
+    """Whether a sign-up comes from the agent that has the record: it knows the key, whose SHA-256 it sends."""
+    digest = str(payload.get("previous_key_digest") or "").strip().lower()
+    return payload.get("previous_agent_id") == record["id"] and hmac.compare_digest(
+        str(record.get("key_digest") or "").encode(), digest.encode()
+    )
+
+
 def _registration_refused() -> Exception:
     return api_error(
         401,
@@ -405,6 +420,19 @@ def register(
         if token_record is None:
             raise _registration_refused()
         existing = next((record for record in AGENTS.values() if record.get("machine_id") == machine_id), None)
+        if existing is not None and _is_online(existing, now) and not _is_same_agent(existing, payload):
+            # A machine's ID is no secret and a token signs up any machine: the two must not be enough to take an agent's
+            # place, and with it the passwords in its orders and the files restored to it.
+            logger.warning(
+                "Sign-up from %s as %s refused: that agent is online.", address or "an unknown address", existing["id"]
+            )
+            raise api_error(
+                409,
+                "agent_online",
+                f"This machine is signed up already, as {existing.get('hostname')}, and its agent reported in a moment "
+                "ago. The sign-up works once that agent has been silent for "
+                f"{OFFLINE_AFTER_SECONDS} seconds, or was removed from the inventory.",
+            )
         record = {
             **(existing or {}),
             **report,
