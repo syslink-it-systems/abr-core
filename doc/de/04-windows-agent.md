@@ -12,7 +12,7 @@ offen sein, und der Server speichert keine Windows-Zugangsdaten.
 
 1. Öffnen Sie die Web-Konsole über die Adresse, unter der auch die Windows-Rechner den Server erreichen. Diese Adresse
    wird in den Agent eingetragen.
-2. **Inventory > Windows Client / Server > Download agent** öffnen und **Download abr-agent.msi** anklicken.
+2. **Inventory > Windows Client / Server > Download agent** öffnen und **Download sys-protect-agent.msi** anklicken.
 3. Die Datei auf dem Windows-Rechner doppelklicken.
 4. Nach etwa 30 Sekunden erscheint der Rechner im Inventory.
 
@@ -89,7 +89,7 @@ Findet ein Agent den Server nicht, tragen Sie die neue Adresse auf dem Rechner a
 Gruppenrichtlinie. Nach spätestens etwa zehn Minuten meldet er sich wieder:
 
 ```
-reg add HKLM\SOFTWARE\AltaStor\Agent /v Server /d https://NEUE-ADRESSE /f
+reg add HKLM\SOFTWARE\SYS-PROTECT\Agent /v Server /d https://NEUE-ADRESSE /f
 ```
 
 Bei einem älteren Agent installieren Sie die neue Datei darüber.
@@ -99,6 +99,12 @@ Bei einem älteren Agent installieren Sie die neue Datei darüber.
 Entfernen Sie den Rechner im Inventory und deinstallieren Sie danach das Programm unter Windows. Nur im Inventory entfernt,
 bleibt der Agent installiert, kann aber nichts mehr senden.
 
-Protokoll des Agents auf dem Rechner: `C:\ProgramData\AltaStor\Agent\agent.log`
+Protokoll des Agents auf dem Rechner: `C:\ProgramData\SYS-PROTECT\Agent\agent.log`
+
+Bis Version 1.5.0 hieß der Agent auf dem Rechner noch AltaStor: der Dienst `AltaStorAgent`, die Ordner
+`C:\Program Files\AltaStor\Agent` und `C:\ProgramData\AltaStor\Agent` und der Registry-Schlüssel
+`HKLM\SOFTWARE\AltaStor\Agent`. Ab 1.6.0 heißt der Dienst `SysProtectAgent`, und Ordner und Schlüssel tragen den Namen
+SYS-PROTECT. Installieren Sie die neue Datei einfach über den alten Agent: Er wird ersetzt, und der Rechner bleibt
+angemeldet. Passen Sie danach eine Gruppenrichtlinie, die den alten Schlüssel setzt, und Virenschutz-Ausnahmen an.
 
 Details: [WindowsAgent.md](../WindowsAgent.md) (Englisch).

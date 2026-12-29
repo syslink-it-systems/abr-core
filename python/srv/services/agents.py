@@ -3,7 +3,7 @@
 
 """Backup agents on Windows clients and servers: the inventory source "Windows Client / Server".
 
-An agent is a Windows service (abr-agent, built in the abr-disk-tools repository) that always opens the connection
+An agent is a Windows service (sys-protect-agent, built in the abr-disk-tools repository) that always opens the connection
 itself: it signs up once with a registration token an operator takes from the console, receives an agent key, and
 from then on reports in over HTTPS at the interval the server answers. The server never reaches the Windows machine
 and holds no Windows credentials.
@@ -47,7 +47,7 @@ from python.srv.services.api_errors import api_error
 
 INVENTORY_TYPE = "windows-agent"
 INVENTORY_LABEL = "Windows Client / Server"
-INSTALLER_NAME = "abr-agent.msi"
+INSTALLER_NAME = "sys-protect-agent.msi"
 INSTALLER_ENV = "ALTASTOR_AGENT_MSI_PATH"
 
 POLL_SECONDS = 30
@@ -107,11 +107,11 @@ def _size(value: Any, field: str) -> int | None:
 
 
 def installer_path() -> Path | None:
-    """The agent's MSI the console offers for download: ALTASTOR_AGENT_MSI_PATH, else tools/abr-agent/ of the
+    """The agent's MSI the console offers for download: ALTASTOR_AGENT_MSI_PATH, else tools/sys-protect-agent/ of the
     installation or of this checkout. None when there is none."""
     configured = os.environ.get(INSTALLER_ENV, "").strip()
     candidates = [Path(configured).expanduser()] if configured else []
-    candidates += [root / "tools" / "abr-agent" / INSTALLER_NAME for root in (APP_ROOT, REPO_ROOT)]
+    candidates += [root / "tools" / "sys-protect-agent" / INSTALLER_NAME for root in (APP_ROOT, REPO_ROOT)]
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
@@ -125,7 +125,7 @@ def require_installer() -> Path:
             404,
             "agent_installer_missing",
             f"The backup server has no agent installer. Build {INSTALLER_NAME} in the abr-disk-tools repository "
-            f"and point {INSTALLER_ENV} at it, or put it in tools/abr-agent/ of the installation.",
+            f"and point {INSTALLER_ENV} at it, or put it in tools/sys-protect-agent/ of the installation.",
         )
     return path
 
@@ -158,7 +158,7 @@ def configured_installer(token: str, server_url: str, thumbprint: str | None) ->
             raise api_error(
                 422, "agent_installer_not_configurable", f"The {name.lower()} cannot be written into the installer."
             )
-    handle, name = tempfile.mkstemp(prefix="abr-agent-", suffix=".msi")
+    handle, name = tempfile.mkstemp(prefix="sys-protect-agent-", suffix=".msi")
     os.close(handle)
     target = Path(name)
     try:

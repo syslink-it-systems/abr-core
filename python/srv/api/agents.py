@@ -334,7 +334,7 @@ def revoke_registration_token(token_id: str) -> RemovedResult:
 
 
 def download_installer() -> FileResponse:
-    """The agent's Windows installer, abr-agent.msi."""
+    """The agent's Windows installer, sys-protect-agent.msi."""
     path = agent_service.require_installer()
     return FileResponse(path, media_type="application/x-msi", filename=agent_service.INSTALLER_NAME)
 

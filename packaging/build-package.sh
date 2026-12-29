@@ -9,7 +9,7 @@
 #   web         the web console                                                    abr-webui
 #   tools       abr-vmdk-tool and nbdkit-abr-plugin                                abr-disk-tools, librevddk (headers)
 #   vhdx        abr-vhdx-tool.exe, which the server copies to the Hyper-V hosts    abr-disk-tools
-#   agent       abr-agent.msi, the backup agent for Windows                        abr-disk-tools
+#   agent       sys-protect-agent.msi, the backup agent for Windows                abr-disk-tools
 #   librevddk   the library abr-vmdk-tool reads VMware disks with                  librevddk
 #   deb         the package from all of that, with the Python modules the server needs
 #
@@ -97,11 +97,11 @@ build_vhdx() {
 }
 
 build_agent() {
-  say "abr-agent.msi"
+  say "sys-protect-agent.msi"
   cmake -S "${DISK_TOOLS}/agent" -B "${BUILD_DIR}/agent" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE="${DISK_TOOLS}/cmake/mingw-w64-x86_64.cmake"
   cmake --build "${BUILD_DIR}/agent" --parallel "${JOBS}"
-  install -D -m 0644 "${BUILD_DIR}/agent/abr-agent.msi" "${OUT}/agent/abr-agent.msi"
+  install -D -m 0644 "${BUILD_DIR}/agent/sys-protect-agent.msi" "${OUT}/agent/sys-protect-agent.msi"
 }
 
 build_librevddk() {
@@ -153,7 +153,7 @@ build_deb() {
   say "Package"
   local version root app doc depends size file release="${BUILD_DIR}/release"
   for file in web/index.html tools/bin/abr-vmdk-tool tools/lib/nbdkit-abr-plugin.so vhdx/bin/abr-vhdx-tool.exe \
-      agent/abr-agent.msi librevddk/lib64/libvixDiskLib.so; do
+      agent/sys-protect-agent.msi librevddk/lib64/libvixDiskLib.so; do
     [[ -e "${OUT}/${file}" ]] || die "${OUT}/${file} is missing: run the steps before deb first."
   done
   version="$(package_version)"
@@ -167,7 +167,7 @@ build_deb() {
   install -D -m 0755 -t "${app}/tools/abr-vmdk-tool" "${OUT}/tools/bin/abr-vmdk-tool" "${OUT}/tools/bin/abr-vmdk-tool.sh"
   install -D -m 0644 -t "${app}/tools/nbdkit-abr-plugin" "${OUT}/tools/lib/nbdkit-abr-plugin.so"
   install -D -m 0644 -t "${app}/tools/abr-vhdx-tool/x64" "${OUT}/vhdx/bin/abr-vhdx-tool.exe"
-  install -D -m 0644 -t "${app}/tools/abr-agent" "${OUT}/agent/abr-agent.msi"
+  install -D -m 0644 -t "${app}/tools/sys-protect-agent" "${OUT}/agent/sys-protect-agent.msi"
   cp -a "${OUT}/librevddk" "${app}/tools/librevddk"
   install_python_modules "${app}/.venv"
 
