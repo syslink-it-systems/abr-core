@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,7 @@ from python.srv.core.mongo_db_wrapper import (
     AGENT_TOKENS,
     AGENTS,
     CATALOG_LOCK,
+    DIRECTORIES,
     HYPERVISORS,
     REPOSITORIES,
     catalog_records,
@@ -65,6 +67,8 @@ MAX_LABEL_LENGTH = 128
 AGENT_KEY_PREFIX = "abra_"
 REGISTRATION_TOKEN_PREFIX = "abrt_"
 MACHINE_ID = re.compile(r"[A-Za-z0-9{}._:-]{1,128}")
+# Told of each agent that signed up, with its record (services/directory/rollout.py)
+ON_REGISTER: list[Callable[[dict[str, Any]], None]] = []
 CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -370,6 +374,15 @@ def remove_agent(agent_id: str) -> dict[str, Any]:
                 "remove it, first.",
                 inventories=environments,
             )
+        domains = _reached_through(agent_id, DIRECTORIES)
+        if domains:
+            raise api_error(
+                409,
+                "agent_in_use",
+                f"This server reaches the domain {', '.join(domains)} through {AGENTS[agent_id].get('hostname')}: "
+                "choose another device in the settings of the domain, or remove it, first.",
+                directories=domains,
+            )
         delete_agent(agent_id)
     agent_tunnel.disconnect(agent_id)
     agent_trust.sync_renewal_hold()
@@ -448,6 +461,11 @@ def register(
         persist_agent(record)
         persist_agent_token({**token_record, "registrations": int(token_record.get("registrations") or 0) + 1})
     agent_trust.sync_renewal_hold()
+    for callback in ON_REGISTER:
+        try:
+            callback(record)
+        except Exception:  # noqa: BLE001 - the agent has signed up, whatever becomes of what waited for it
+            logger.exception("What waited for the sign-up of %s failed", record["hostname"])
     return {
         "agent_id": record["id"],
         "agent_key": key,
