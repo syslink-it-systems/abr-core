@@ -11,7 +11,7 @@ time.
 
 A function is one thing the product does, named by a stable function ID of the
 form `area.action`: `job.start`, `backup.delete`, `user.edit`. Every API
-operation runs exactly one function; the OpenAPI document (`/docs`) names it
+operation runs exactly one function; the OpenAPI document (`/openapi.json`) names it
 on each operation (`x-function-id`), and every `abr` command names it at the
 end of its `--help` ("Permission: job.start"). `abr role functions` and
 `GET /api/v1/functions` list them all.
