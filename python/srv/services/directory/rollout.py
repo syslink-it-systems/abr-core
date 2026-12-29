@@ -233,6 +233,15 @@ def protect(
     without = [computer for computer in computers if computer["id"] not in with_agent]
     if job_id:
         _file_backup_job(job_id)
+        # The job hands its machines the repository's account, and an agent's name is its own word
+        if twice := domains.claimed_twice(record, computers):
+            raise api_error(
+                409,
+                "directory_agent_ambiguous",
+                f"More than one agent is signed up as {', '.join(twice[:10])}. Remove the one that is not this computer "
+                "from the inventory, such as that of an earlier installation of Windows, and try again.",
+                computers=twice[:20],
+            )
     if without:
         _check_can_install(record, without, username=username, password=password)
 
@@ -371,8 +380,8 @@ def _copy(client: Any, source: Path, target: str) -> None:
 def _client(host: str, port: int, tls: bool, account: str, password: str, route: lan_route.LanRoute | None) -> Any:
     from pypsrp.client import Client
 
-    # Over HTTP the messages are sealed with the keys of the NTLM sign-in; over HTTPS a computer has its own certificate,
-    # which no authority vouches for, as a rule.
+    # The messages are sealed with the keys of the NTLM sign-in, over HTTPS too: there a computer has its own
+    # certificate, as a rule, which no authority vouches for, so TLS alone does not say who reads the token in them.
     return Client(
         host,
         username=account,
@@ -380,6 +389,7 @@ def _client(host: str, port: int, tls: bool, account: str, password: str, route:
         port=port,
         ssl=tls,
         auth="ntlm",
+        encryption="always",
         cert_validation=False,
         operation_timeout=60,
         read_timeout=INSTALL_SECONDS,

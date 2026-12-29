@@ -44,7 +44,7 @@ class DirectoryRequest(_LenientModel):
     username: DocStr = Field(default=None, description="An ordinary account of the domain: name, user@domain or DOMAIN\\user")
     password: DocStr = Field(
         default=None, description="Its password. On an edit it is needed again when the domain, server, port, security, "
-        "account or device changes"
+        "account, confirmed certificate or device changes"
     )
     search_base: DocStr = Field(
         default=None, description="Only computers below this place, such as OU=Server,DC=firma,DC=local; empty for all"

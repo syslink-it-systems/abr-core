@@ -74,6 +74,11 @@ def main(msi: Path) -> None:
     check("the agent is installed over WinRM", not failure, failure)
     check("its service runs with the settings given", installed() == ("Running", f"{SERVER} abrt_one"), installed())
     check("the installer is not left behind", left_over() == "", left_over())
+    with patch.object(rollout, "WINRM_PORTS", ((5986, True),)):
+        refused = install("nobody", "N0body!Pass-9", "abrt_nobody")
+        check("over HTTPS an account without rights is refused", "no administrator" in refused, refused)
+        failure = install("rollout", "R0llout!Pass-9", "abrt_two")
+        check("over HTTPS the computer answers sealed messages", "has a backup agent already" in failure, failure)
     failure = install("rollout", "R0llout!Pass-9", "abrt_two")
     check("an agent that is there is left alone", "has a backup agent already" in failure, failure)
     check("with its settings", installed()[1].endswith("abrt_one"), installed())
