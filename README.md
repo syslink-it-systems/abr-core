@@ -107,6 +107,8 @@ VDDK, or a vCenter or Hyper-V endpoint.
   repositories, environments, Windows agent, jobs, restore, operation and troubleshooting.
 - [Installing the server](doc/Installation.md) - one command on Debian 13, what it installs, and how to
   release a new version.
+- [Instances of the cloud edition](doc/CloudInstances.md) - one instance for each customer on shared machines behind
+  a load balancer.
 - [Deployment, build, and ESXi scenario](doc/DeploymentBuildAndScenario.md) -
   runbook for preparing the environment, starting the services, and running a
   generic ESXi backup/restore scenario.

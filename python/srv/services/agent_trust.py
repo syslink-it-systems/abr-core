@@ -29,7 +29,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
-from python.srv.core import tls_bootstrap
+from python.srv.core import edition, tls_bootstrap
 from python.srv.core.credential_encryption import decrypt_secret, encrypt_secret
 from python.srv.core.mongo_db_wrapper import AGENTS, catalog_records, load_system_state, persist_system_state
 from python.srv.services import tls_certificate_service
@@ -146,6 +146,8 @@ def _addresses() -> list[str]:
 def server_urls(port: int | None) -> list[str]:
     """Where else the agents may find this server, for when they no longer reach it at the address they use. An agent
     checks the server there as anywhere."""
+    if public := edition.public_url():
+        return [public]
     suffix = "" if port in (None, 443) else f":{port}"
     return [f"https://{address}{suffix}" for address in _addresses()[:MAX_SERVER_URLS]]
 

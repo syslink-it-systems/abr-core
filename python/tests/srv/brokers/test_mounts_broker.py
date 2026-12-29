@@ -412,5 +412,21 @@ class OperationTests(_Case):
         self.assertEqual(sorted(mounts_broker.operations(self.system)), ["mount", "unmount"])
 
 
+class MountsRootTests(unittest.TestCase):
+    def test_an_instance_has_a_mounts_root_of_its_own(self) -> None:
+        with patch.object(mounts_broker.broker_core, "serve", return_value=0) as serve, patch.object(
+            mounts_broker, "operations", side_effect=lambda system: system
+        ), patch.object(mounts_broker.os, "umask"):
+            mounts_broker.main(["--mounts-root", "/run/sys-protect-cloud/customer/mounts"])
+            mounts_broker.main([])
+        roots = [str(call.args[0].root) for call in serve.call_args_list]
+        self.assertEqual(roots, ["/run/sys-protect-cloud/customer/mounts", "/run/altastor-backup-mounts"])
+
+    def test_a_mounts_root_is_an_absolute_path(self) -> None:
+        for value in ("mounts", "/run/../etc"):
+            with self.subTest(value), patch.object(mounts_broker.os, "umask"), patch("sys.stderr"), self.assertRaises(SystemExit):
+                mounts_broker.main(["--mounts-root", value])
+
+
 if __name__ == "__main__":
     unittest.main()

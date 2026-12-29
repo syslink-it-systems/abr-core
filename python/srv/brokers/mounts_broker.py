@@ -465,11 +465,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--unmount-all",
         action="store_true",
-        help=f"as root from the command line, without the socket: unmount every share under {MOUNTS_ROOT}, detaching those in use",
+        help=f"as root from the command line, without the socket: unmount every share under the mounts root, detaching those in use",
+    )
+    parser.add_argument(
+        "--mounts-root",
+        type=Path,
+        default=MOUNTS_ROOT,
+        help=f"the folder of root the shares are mounted in, one per cloud instance (default {MOUNTS_ROOT})",
     )
     options = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     os.umask(0o077)
-    system = System(options.service_user)
+    if not options.mounts_root.is_absolute() or ".." in options.mounts_root.parts:
+        parser.error("--mounts-root must be an absolute path without ..")
+    system = System(options.service_user, root=options.mounts_root)
     if options.unmount_all:
         return unmount_from_command_line(system)
     return broker_core.serve(operations(system), service_user=options.service_user)

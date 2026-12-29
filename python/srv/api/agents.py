@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 from pydantic import Field
 
+from python.srv.core import edition
 from python.srv.services import agent_trust, agent_tunnel
 from python.srv.services import agent_network
 from python.srv.services import agents as agent_service
@@ -243,11 +244,13 @@ def _client_address(request: Request) -> str:
 
 
 def _server_url(request: Request) -> str:
-    return str(request.base_url).rstrip("/")
+    return edition.public_url() or str(request.base_url).rstrip("/")
 
 
 def _reached_at(request: Request) -> dict[str, Any]:
     """How the agent reached this server: whether over HTTPS, and at which port."""
+    if port := edition.public_port():
+        return {"secure": request.url.scheme == "https", "port": port}
     try:
         return {"secure": request.url.scheme == "https", "port": request.url.port}
     except ValueError:
