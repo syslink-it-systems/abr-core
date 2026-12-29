@@ -542,6 +542,10 @@ class AgentRestoreFinishRequest(_LenientModel):
     files: DocInt = None
     folders: DocInt = None
     bytes: DocInt = Field(default=None, description="The size of the files written")
+    verified_count: DocInt = Field(
+        default=None, description="Of the files, those the agent read back from the disk and found the same as in the "
+        "backup (SHA-256). Agents before 1.7.0 leave it out"
+    )
     existing_count: DocInt = Field(default=None, description="Files left as they were, since they were there and overwrite was off")
     existing: DocObjectArray = None
     failed_count: DocInt = None

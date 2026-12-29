@@ -17,6 +17,12 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- A file-level restore session closes 5 minutes after the last request once files were downloaded from it or restored to
+  a machine (`ALTASTOR_FLR_IDLE_AFTER_RESTORE_MINUTES`), instead of staying open for 30 and looking like a restore that
+  hangs.
+- A restore of files to a Windows machine says whether every file was read back and matches the backup (needs agent 1.7.0),
+  closes the file-level restore session it came from when all files are back, and ends with a warning, not a success, when
+  some could not be written.
 - Adding a share the server mounts itself searches it for backups once instead of twice, and behind a device for at most
   60 seconds: a share with many other files kept **Add repository** waiting for up to 20 minutes. When the search was cut
   short, a warning says so, and **Rebuild from repository** registers the backups the share holds.

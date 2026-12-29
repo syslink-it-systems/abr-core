@@ -9,6 +9,10 @@ the answer to its next report, fetches the archive in parts, checks its SHA-256,
 (C/Users/a.txt to C:\\Users\\a.txt) or below a folder of the operator's choice (D:\\Restore\\C\\Users\\a.txt). A
 file that is there already is replaced only when the operator said so, and is otherwise left as it is and counted.
 
+From agent 1.7.0 on, the agent reads each file it wrote back from the disk, compares its SHA-256 with the data that came,
+and reports how many files passed (verified_count). A restore that wrote everything closes the file-level restore
+session it came from, unless that was used again meanwhile; one that could not write some files ends with a warning.
+
 A restore is a session of type file-restore: Activity shows it while the agent works, and a stop there cancels the
 order, which the agent learns from the answer to its next request.
 """
@@ -67,6 +71,9 @@ class Restore:
     last_activity: float = field(default_factory=time.monotonic)
     report: dict[str, Any] = field(default_factory=dict)
     message: str = ""
+    # The file-level restore session the files came from, and when it was last used as they were taken
+    browse_id: str = ""
+    browse_used_at: float = 0.0
 
     @property
     def archive(self) -> Path:
@@ -153,6 +160,8 @@ def finish(agent_id: str, restore_id: str, report: Mapping[str, Any]) -> dict[st
         completed = str(report.get("status") or "") == "completed"
         item.report = {
             "files": _count(report.get("files")),
+            # None from an agent before 1.7.0, which does not check
+            "verified_count": None if report.get("verified_count") is None else _count(report.get("verified_count")),
             "folders": _count(report.get("folders")),
             "bytes": _count(report.get("bytes")),
             "existing_count": _count(report.get("existing_count")),
@@ -199,7 +208,7 @@ def _log_entry(level: str, message: str) -> dict[str, Any]:
 
 
 def _update(task_id: str, *, status: str | None = None, result: Mapping[str, Any] | None = None,
-            log: str | None = None, level: str = "info") -> None:
+            warnings: list[dict[str, Any]] | None = None, log: str | None = None, level: str = "info") -> None:
     with TASK_LOCK:
         stored = TASKS.get(task_id)
         if stored is None:
@@ -207,6 +216,8 @@ def _update(task_id: str, *, status: str | None = None, result: Mapping[str, Any
         task = dict(stored)
         if status is not None:
             task["status"] = status
+        if warnings:
+            task["warnings"] = warnings
         task["result"] = {**(task.get("result") if isinstance(task.get("result"), dict) else {}), **(result or {})}
         if log:
             task["logs"] = [*(task.get("logs") if isinstance(task.get("logs"), list) else []), _log_entry(level, log)]
@@ -272,6 +283,7 @@ def start_restore(session_id: str, user: Mapping[str, Any], payload: Mapping[str
     item = Restore(
         id=str(uuid4()), agent_id=agent_id, task_id=str(uuid4()), folder=folder, size=target.stat().st_size,
         sha256=digest.hexdigest(), target_folder=target_folder, overwrite=overwrite,
+        browse_id=session_id, browse_used_at=live.used_at,
     )
     owner = {"id": user.get("user_id"), "name": user.get("user_name")}
     where = f"below {target_folder}" if target_folder else "to their own places"
@@ -316,6 +328,7 @@ def start_restore(session_id: str, user: Mapping[str, Any], payload: Mapping[str
     with _CHANGED:
         _RESTORES[item.id] = item
         _CHANGED.notify_all()
+    flr_sessions.mark_delivered(session_id)
     threading.Thread(target=_follow, args=(item, hostname), name=f"file-restore-{item.id[:8]}", daemon=True).start()
     return session_records.session_to_dto(dict(TASKS.get(item.task_id) or {}), include_logs=False)
 
@@ -345,6 +358,7 @@ def _follow(item: Restore, hostname: str) -> None:
             "file_restore": {**((TASKS.get(item.task_id) or {}).get("result", {}).get("file_restore") or {}),
                              "report": report or None},
         },
+        warnings=[{"message": message}] if status == "completed" and level == "warn" else None,
         log=message,
         level=level,
     )
@@ -355,6 +369,10 @@ def _follow(item: Restore, hostname: str) -> None:
                     + "; ".join(f"{entry['path']}{': ' + entry['message'] if entry.get('message') else ''}"
                                 for entry in listed[:20]), level="warn")
     _close(item)
+    if status == "completed" and not report.get("failed_count") and not report.get("existing_count"):
+        from python.srv.services import flr_sessions
+
+        flr_sessions.close_restored(item.browse_id, item.browse_used_at, f"Closed after the restore: {message}")
 
 
 def _wait(item: Restore, hostname: str) -> tuple[str, str, str]:
@@ -367,10 +385,21 @@ def _wait(item: Restore, hostname: str) -> tuple[str, str, str]:
             report = item.report
             existing = report.get("existing_count") or 0
             failed = report.get("failed_count") or 0
+            verified, unchecked = report.get("verified_count"), False
+            if not report.get("files"):
+                check = ""
+            elif verified is None:
+                check = "; not checked, since the agent is older than 1.7.0"
+            elif verified >= report.get("files"):
+                check = "; every file was read back and matches the backup (SHA-256)"
+            else:
+                check = f"; only {verified} of them were read back and match the backup (SHA-256)"
+                unchecked = True
             text = (f"Restored {report.get('files')} file(s) and {report.get('folders')} folder(s) to {hostname}"
+                    + check
                     + (f"; {existing} left as they were" if existing else "")
                     + (f"; {failed} could not be written" if failed else ""))
-            return ("completed", text, "warn" if failed else "info")
+            return ("completed", text, "warn" if failed or unchecked else "info")
         if state == FAILED:
             return ("failed", f"The agent of {hostname} could not restore the files: {item.message or 'no reason'}",
                     "error")

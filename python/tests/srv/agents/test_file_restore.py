@@ -126,6 +126,8 @@ class FileRestoreTests(AgentFileCase):
         self.assertEqual(response.status_code, 200, response.text)
         task_id = response.json()["id"]
         self.assertEqual(response.json()["type"], "file-restore")
+        self.assertTrue(flr_sessions.LIVE[session_id].delivered)
+        self.assertEqual(self.api("GET", f"/restore/files/sessions/{session_id}").json()["file_browse"]["idle_minutes"], 5)
         order = self.order()
         self.assertEqual(order["type"], "file-restore")
         self.assertEqual(order["target_folder"], "E:\\Restore")
@@ -145,6 +147,52 @@ class FileRestoreTests(AgentFileCase):
         self.assertIn("1 left as they were", task["message"])
         self.assertEqual(task["file_restore"]["report"]["existing_count"], 1)
         self.assertEqual(self.report(), [])
+
+    def restore(self, session_id: str, during=lambda: None, **report: Any) -> dict[str, Any]:
+        """One file restored by an agent that reports so: the restore's session once it ended."""
+        task_id = self.api("POST", f"/restore/files/sessions/{session_id}/restores",
+                           json={"items": [{"volume": "C", "path": "/Users/anna/report.txt"}]}).json()["id"]
+        order = self.order()
+        self.agent_fetch(order)
+        during()
+        finish = self.client.post(f"/agent/v1/restores/{order['id']}/finish", json={
+            "agent_id": self.agent["agent_id"], "agent_key": self.agent["agent_key"], "status": "completed",
+            "folders": 0, "bytes": 9, **report})
+        self.assertEqual(finish.status_code, 200, finish.text)
+        return self.wait_for(lambda: (t := self.api("GET", f"/sessions/{task_id}").json())["state"] == "completed" and t)
+
+    def browse_state(self, session_id: str) -> str:
+        return self.api("GET", f"/restore/files/sessions/{session_id}").json()["file_browse"]["state"]
+
+    def test_a_checked_restore_closes_the_session_it_came_from(self) -> None:
+        session_id = self.open_session()
+        task = self.restore(session_id, files=1, verified_count=1)
+        self.assertIn("every file was read back and matches the backup", task["message"])
+        self.assertEqual((task["file_restore"]["report"]["verified_count"], task["warnings"]), (1, []))
+        self.wait_for(lambda: self.browse_state(session_id) == "ended")
+        session = self.api("GET", f"/sessions/{session_id}").json()
+        self.assertEqual(session["state"], "completed")
+        self.assertIn("Closed after the restore", session["message"])
+
+    def test_a_session_used_during_the_restore_stays_open(self) -> None:
+        session_id = self.open_session()
+        self.restore(session_id, files=1, verified_count=1, during=lambda: self.api(
+            "GET", f"/restore/files/sessions/{session_id}/entries", params={"volume": "C", "path": "/"}))
+        time.sleep(0.2)
+        self.assertEqual(self.browse_state(session_id), "ready")
+
+    def test_a_restore_that_left_files_out_warns_and_keeps_its_session(self) -> None:
+        session_id = self.open_session()
+        task = self.restore(session_id, files=0, verified_count=0, failed_count=1, failed=[
+            {"path": "C:\\Users\\anna\\report.txt", "message": "what the disk holds differs from the backup (SHA-256)"}])
+        self.assertIn("1 could not be written", task["warnings"][0]["message"])
+        time.sleep(0.2)
+        self.assertEqual(self.browse_state(session_id), "ready")
+
+    def test_an_older_agent_restores_without_a_check(self) -> None:
+        task = self.restore(self.open_session(), files=1)
+        self.assertIn("not checked, since the agent is older than 1.7.0", task["message"])
+        self.assertEqual(task["warnings"], [])
 
     def test_a_restore_is_refused_to_a_share_or_without_the_right(self) -> None:
         session_id = self.open_session()
