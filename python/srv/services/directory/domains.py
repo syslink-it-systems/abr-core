@@ -27,7 +27,7 @@ from python.srv.core.mongo_db_wrapper import (
     delete_directory,
     persist_directory,
 )
-from python.srv.services import agent_tunnel, agents
+from python.srv.services import agent_tunnel
 from python.srv.services.api_errors import api_error
 
 from . import ldap_client
@@ -425,30 +425,3 @@ def agents_of(record: Mapping[str, Any], computers: Iterable[Mapping[str, Any]])
         for computer in computers
         if (found := index.agent_of(computer, record["name"])) is not None
     }
-
-
-def list_computers(directory_id: str) -> list[dict[str, Any]]:
-    from . import rollout
-
-    record = resolve(directory_id)
-    computers = record.get("computers") or []
-    found = agents_of(record, computers)
-    jobs = rollout.jobs_by_agent()
-    inactive_before = _now() - INACTIVE_AFTER
-    listed = []
-    for computer in computers:
-        agent = found.get(computer["id"])
-        last_logon = _parse(computer.get("last_logon_at"))
-        listed.append({
-            **computer,
-            "inactive": last_logon is not None and last_logon < inactive_before,
-            "agent": _agent_summary(agent) if agent else None,
-            "jobs": jobs.get(agent["id"], []) if agent else [],
-            "install": rollout.install_view(record, computer["id"]) if agent is None else None,
-        })
-    return listed
-
-
-def _agent_summary(record: Mapping[str, Any]) -> dict[str, Any]:
-    shown = agents.agent_view(dict(record))
-    return {key: shown[key] for key in ("id", "hostname", "status", "agent_version")}

@@ -113,9 +113,9 @@ def _agent_name(member: dict[str, Any]) -> str:
 
 def _machines_of_jobs() -> list[tuple[dict[str, Any], dict[str, Any]]]:
     """Every job that backs up files with each machine it has or had: the backups of one taken out can be restored."""
-    from python.srv.core.mongo_db_wrapper import JOBS
+    from python.srv.core.mongo_db_wrapper import JOBS, catalog_records
 
-    return [(job, member) for job in list(JOBS.values()) if backs_up_files(job) for member in members_of(job, former=True)]
+    return [(job, member) for job in catalog_records(JOBS) if backs_up_files(job) for member in members_of(job, former=True)]
 
 
 def _repository_id(job: dict[str, Any]) -> str:
