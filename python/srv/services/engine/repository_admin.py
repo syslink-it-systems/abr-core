@@ -85,9 +85,10 @@ def _create_managed_smb_repository(
     repository_mounts.mount(probe)
     try:
         # The mount point is named by the repository ID, so a location with an ID of its own is mounted again under it
-        adopted = repository_catalog.id_to_adopt(
+        looked = repository_catalog.look_before_adding(
             {**probe, "path": repository_mounts.mount_point(record_id)}, force=bool(payload.get("force"))
         )
+        adopted = repository_catalog.adoptable_repository_id(looked[0]) if looked[0] else None
         if adopted:
             repository_mounts.unmount(probe)
             record_id = probe["id"] = adopted
@@ -100,6 +101,7 @@ def _create_managed_smb_repository(
                 if probe["metadata"].get(key)
             },
             record_id=record_id,
+            looked=looked,
         )
     except BaseException:
         try:
@@ -110,8 +112,13 @@ def _create_managed_smb_repository(
 
 
 def create_repository_record(
-    payload: dict[str, Any], *, metadata_flags: dict[str, Any] | None = None, record_id: str | None = None
+    payload: dict[str, Any],
+    *,
+    metadata_flags: dict[str, Any] | None = None,
+    record_id: str | None = None,
+    looked: tuple[dict[str, Any] | None, list[str]] | None = None,
 ) -> dict[str, Any]:
+    """looked is what look_before_adding said of the location, when the caller has asked already."""
     name = str(payload.get("name") or "")
     repo_type = str(payload.get("type") or "").strip().lower()
     path = str(payload.get("path") or "").strip() or None
@@ -234,7 +241,7 @@ def create_repository_record(
         record["last_verify"] = registration_check
     if repo_type == "s3" and immutability_is_enabled(s3_config.get("immutability")):
         object_lock._assert_immutability_is_usable(s3_config)
-    found, found_warnings = repository_catalog.look_before_adding(record, force=bool(payload.get("force")))
+    found, found_warnings = looked or repository_catalog.look_before_adding(record, force=bool(payload.get("force")))
     if found and record_id is None:
         # The location keeps the repository ID its sessions were written under
         record["id"] = repository_catalog.adoptable_repository_id(found) or record["id"]

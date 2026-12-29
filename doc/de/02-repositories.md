@@ -62,6 +62,9 @@ Windows-Rechner in diesem LAN mit dem [Agent](04-windows-agent.md) ab Version 1.
    `\\192.168.2.10\backup`.
 5. Konto und Passwort eingeben, **Test connection** anklicken und speichern.
 
+Nehmen Sie am besten einen eigenen, leeren Ordner. Liegen in der Freigabe schon viele Dateien, sucht der Server darin erst
+bis zu einer Minute nach vorhandenen Backups.
+
 So laufen die Daten:
 
 | Quelle | Backup | Wiederherstellung |
