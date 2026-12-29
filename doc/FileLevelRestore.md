@@ -51,6 +51,11 @@ limit in `seconds`. Requests wait for a search or a count, and are refused durin
 `busy` in its details. A client may poll the session for it: reading the session does not count as a request for
 its idle time. `busy` is in the answers under `/api/v1/restore/files` only.
 
+Files restored to a Windows machine are checked by its agent, from 1.7.0 on: it reads each file back from the disk and
+compares its SHA-256 with the backup's data before the file takes its place. The restore's message says so, and its report
+counts them in `verified_count`. When every file is back, the file-level restore session closes by itself, unless it was
+used again meanwhile. A restore that could not write some files ends with a warning, and its session stays open.
+
 Settings in `defaults.env`:
 
 | Setting | Default | |
@@ -58,6 +63,7 @@ Settings in `defaults.env`:
 | `ALTASTOR_FLR_SESSIONS_PER_SERVER` | 4 | Open sessions on the server |
 | `ALTASTOR_FLR_SESSIONS_PER_USER` | 2 | Open sessions of one user |
 | `ALTASTOR_FLR_IDLE_MINUTES` | 30 | A session closes after this long without a request |
+| `ALTASTOR_FLR_IDLE_AFTER_RESTORE_MINUTES` | 5 | The same once files were downloaded or restored to a machine, if sooner |
 | `ALTASTOR_FLR_LIFETIME_HOURS` | 8 | A session closes after this long in any case |
 | `ALTASTOR_FLR_DOWNLOAD_LINK_SECONDS` | 300 | How long a download link can be used |
 | `ALTASTOR_FLR_OPEN_SECONDS` | 300 | How long opening may take |

@@ -34,6 +34,7 @@ LIMITS = {
     "ALTASTOR_FLR_SESSIONS_PER_SERVER": "3",
     "ALTASTOR_FLR_SESSIONS_PER_USER": "2",
     "ALTASTOR_FLR_IDLE_MINUTES": "30",
+    "ALTASTOR_FLR_IDLE_AFTER_RESTORE_MINUTES": "5",
     "ALTASTOR_FLR_LIFETIME_HOURS": "8",
 }
 OPENED = {
@@ -429,6 +430,30 @@ class EndTests(SessionsFixture):
         self.assertEqual(outcome[stopped.id], ("stopped", "Stopped from the session list"))
         self.assertEqual(outcome[dead.id], ("failed", "The FLR worker ended: qemu was killed"))
         self.assertIn(busy.id, flr_sessions.LIVE)
+
+    def test_a_session_that_delivered_files_closes_sooner(self) -> None:
+        delivered, browsed = self.open(), self.open(point="rp-1")
+        for session in (delivered, browsed):
+            self.wait_state(session["id"], "ready")
+        flr_sessions.archive(delivered["id"], OWNER, [{"volume": "v1", "path": "/a"}], lambda data: None)
+        self.assertEqual(TASKS[delivered["id"]]["result"]["file_browse"]["idle_minutes"], 5)
+        self.assertEqual(TASKS[browsed["id"]]["result"]["file_browse"]["idle_minutes"], 30)
+        now = time.monotonic()
+        self.assertEqual(flr_sessions.reap_once(now + 4 * 60), [])
+        self.assertEqual(flr_sessions.reap_once(now + 6 * 60), [delivered["id"]])
+        self.assertEqual(TASKS[delivered["id"]]["status"], "completed")
+        self.assertEqual(TASKS[delivered["id"]]["result"]["message"], "Closed after 5 minutes without a request")
+
+    def test_a_download_that_breaks_off_leaves_the_idle_time(self) -> None:
+        session = self.open()
+        self.wait_state(session["id"], "ready")
+
+        def gone(data: bytes) -> None:
+            raise BrokenPipeError("The client stopped the download")
+
+        with self.assertRaises(BrokenPipeError):
+            flr_sessions.archive(session["id"], OWNER, [{"volume": "v1", "path": "/a"}], gone)
+        self.assertFalse(flr_sessions.LIVE[session["id"]].delivered)
 
     def test_server_shutdown_closes_every_session(self) -> None:
         session = self.open()

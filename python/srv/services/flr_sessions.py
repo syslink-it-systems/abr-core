@@ -14,9 +14,9 @@ or failed, is in the result beside the operating systems and volumes found.
 
 While a session is active it reads its restore point's chain as a restore does: retention leaves the chain alone,
 deleting it is refused, and an SMB repository's share is neither moved nor unmounted under it. Sessions are limited
-per server and per user. A reaper closes a session after its idle time or its lifetime, closes the ones stopped from
-the session list, and notices workers that ended. At server start the sessions a stopped server left are marked
-ended and their workers' folders removed. The decryption key of a point reaches the worker only, never the record.
+per server and per user. A reaper closes a session after its idle time, which is shorter once files were restored or
+downloaded from it, or after its lifetime, closes the ones stopped from the session list, and notices workers that ended.
+At server start the sessions a stopped server left are marked ended and their workers' folders removed. The decryption key of a point reaches the worker only, never the record.
 """
 
 from __future__ import annotations
@@ -94,6 +94,7 @@ class SessionLimits:
     per_user: int
     idle_seconds: float
     lifetime_seconds: float
+    delivered_idle_seconds: float
 
     @classmethod
     def from_environment(cls) -> SessionLimits:
@@ -102,7 +103,12 @@ class SessionLimits:
             per_user=env_int("ALTASTOR_FLR_SESSIONS_PER_USER"),
             idle_seconds=env_int("ALTASTOR_FLR_IDLE_MINUTES") * 60.0,
             lifetime_seconds=env_int("ALTASTOR_FLR_LIFETIME_HOURS") * 3600.0,
+            delivered_idle_seconds=env_int("ALTASTOR_FLR_IDLE_AFTER_RESTORE_MINUTES") * 60.0,
         )
+
+    def idle_of(self, live: LiveSession) -> float:
+        """How long the session may idle: less once it delivered files, since most sessions are done with then."""
+        return min(self.idle_seconds, self.delivered_idle_seconds) if live.delivered else self.idle_seconds
 
 
 @dataclass
@@ -118,6 +124,8 @@ class LiveSession:
     state: str = "starting"
     worker: FlrWorker | None = None
     commands: int = 0
+    # A download or a restore to a machine got its files from the session.
+    delivered: bool = False
     # The downloads, searches and counts that run or wait, oldest first: the worker runs them in this order.
     busy: dict[int, dict[str, Any]] = field(default_factory=dict)
     ending: bool = False
@@ -525,8 +533,8 @@ def reap_once(now: float | None = None) -> list[str]:
             _end(live, "stopped", "Stopped from the session list")
         elif live.state == "ready" and worker is not None and not worker.alive:
             _end(live, "failed", f"The FLR worker ended: {worker.end_message or worker.log_tail(300)}", level="error")
-        elif live.state == "ready" and live.commands == 0 and now - live.used_at > limits.idle_seconds:
-            _end(live, "completed", f"Closed after {round(limits.idle_seconds / 60)} minutes without a request")
+        elif live.state == "ready" and live.commands == 0 and now - live.used_at > limits.idle_of(live):
+            _end(live, "completed", f"Closed after {round(limits.idle_of(live) / 60)} minutes without a request")
         elif now - live.opened_at > limits.lifetime_seconds:
             hours = round(limits.lifetime_seconds / 3600)
             _end(live, "completed", f"Closed at the end of its lifetime of {hours} hours")
@@ -712,6 +720,24 @@ def _using(
             live.busy.pop(key, None)
 
 
+def mark_delivered(session_id: str) -> None:
+    """Notes that a download or a restore has its files: from now on the session closes after the shorter idle time.
+    A session that ended meanwhile is left as it is."""
+    live = LIVE.get(session_id)
+    if live is None or live.ending or live.delivered:
+        return
+    live.delivered = True
+    _update(session_id, browse={"idle_minutes": round(SessionLimits.from_environment().idle_of(live) / 60)})
+
+
+def close_restored(session_id: str, used_at: float, message: str) -> None:
+    """Closes a session whose files are back on their machine, unless someone went on using it since used_at."""
+    live = LIVE.get(session_id)
+    if live is None or live.state != "ready" or live.commands or live.used_at != used_at:
+        return
+    _end(live, "completed", message)
+
+
 # ---- what a session does -------------------------------------------------------------------------------------------
 
 
@@ -789,6 +815,7 @@ def archive(
         except BaseException as exc:
             _update(session_id, log=f"The download as {archive_format} stopped: {exc}", level="warn")
             raise
+    mark_delivered(session_id)
     _update(
         session_id,
         log=f"The download as {archive_format} finished: {result.get('files')} file(s), {result.get('data_bytes')} "
