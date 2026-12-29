@@ -9,7 +9,7 @@ from fastapi.responses import Response
 from pydantic import Field
 
 from python.srv.services import rbac
-from python.srv.services.directory import domains, rollout
+from python.srv.services.directory import computers, domains, rollout
 
 from ._routing import build_router, register
 from .agents import _server_url, _thumbprint
@@ -169,7 +169,7 @@ def rescan_directory(directory_id: str) -> DirectoryDTO:
 
 def list_directory_computers(directory_id: str) -> DirectoryComputerList:
     """The computers the last scan found that are not disabled in the domain, with their agents and jobs."""
-    return {"items": domains.list_computers(directory_id)}
+    return {"items": computers.list_computers(directory_id)}
 
 
 def protect_directory_computers(
