@@ -1,13 +1,13 @@
 # Windows Client / Server: the backup agent
 
 The inventory source **Windows Client / Server** backs up files of Windows machines through a small agent,
-`abr-agent`, that runs on each machine as a Windows service. Agents sign up and show their machines in the inventory,
+`sys-protect-agent`, that runs on each machine as a Windows service. Agents sign up and show their machines in the inventory,
 and file-backup jobs back up folders of a machine into a repository, from which files go back to a machine.
 
 ## How an agent signs up
 
 1. In the console, open **Inventory, Windows Client / Server** and choose **Download agent**. The console makes a
-   registration token and downloads `abr-agent.msi` with the server's address, its certificate fingerprint and the
+   registration token and downloads `sys-protect-agent.msi` with the server's address, its certificate fingerprint and the
    token written into the MSI's Property table. It also shows them, and the install command.
 2. Double-click the MSI on the machine: it installs the agent and signs it up, with nothing to type, until the token
    expires. Writing the settings into the MSI needs `msibuild` (package `msitools`) on the server; without it the
@@ -15,7 +15,7 @@ and file-backup jobs back up folders of a machine into a repository, from which 
    command the console shows:
 
    ```
-   msiexec /i abr-agent.msi /qn SERVER="https://backup.example" TOKEN="abrt_..." THUMBPRINT="AB:CD:..."
+   msiexec /i sys-protect-agent.msi /qn SERVER="https://backup.example" TOKEN="abrt_..." THUMBPRINT="AB:CD:..."
    ```
 
 3. The service starts, signs up with the token and from then on reports in every 30 seconds. The machine appears in
@@ -61,7 +61,7 @@ key, made once and kept in the catalog, encrypted with the credential key.
 ## A server on the internet
 
 A server with a public address does not reach the NAS, the file server or the hypervisor of a private network. A
-Windows machine in that network with `abr-agent` 1.5.0 or later, a *device*, takes it there:
+Windows machine in that network with agent 1.5.0 or later, a *device*, takes it there:
 
 ```
 private network                                       internet
@@ -107,7 +107,7 @@ removed while a repository or an inventory is reached through it (409 `agent_in_
 
 ## The installer on the server
 
-The server offers the MSI from `ALTASTOR_AGENT_MSI_PATH`, else from `tools/abr-agent/abr-agent.msi` of the
+The server offers the MSI from `ALTASTOR_AGENT_MSI_PATH`, else from `tools/sys-protect-agent/sys-protect-agent.msi` of the
 installation (`/opt/altastor-backup`) or of this checkout. The MSI is built in the `abr-disk-tools` repository
 (`agent/`).
 
@@ -208,8 +208,8 @@ Every backup a file-backup job keeps is a restore point of the machine's files, 
 | `GET /api/v1/agents/{id}` | `inventory.view` | One agent |
 | `POST /api/v1/agents/{id}/network` | `repository.create` | What a device sees in its network: `path` empty for the file servers, `\\server` for its shares, `\\server\share` for folders; `username` and `password` of the file server |
 | `DELETE /api/v1/agents/{id}` | `inventory.delete` | Forget an agent |
-| `GET /api/v1/agents/installer` | `inventory.view` | Download the plain `abr-agent.msi` |
-| `POST /api/v1/agents/installer` | `inventory.create` | `{"token": "abrt_..."}`: download `abr-agent.msi` with this server, its fingerprint and the token written in |
+| `GET /api/v1/agents/installer` | `inventory.view` | Download the plain `sys-protect-agent.msi` |
+| `POST /api/v1/agents/installer` | `inventory.create` | `{"token": "abrt_..."}`: download `sys-protect-agent.msi` with this server, its fingerprint and the token written in |
 | `GET /api/v1/agents/registration-tokens` | `inventory.view` | Tokens that have not expired, without their values |
 | `POST /api/v1/agents/registration-tokens` | `inventory.create` | A new token, `{"valid_days": 7}`, with the install command |
 | `DELETE /api/v1/agents/registration-tokens/{id}` | `inventory.delete` | Revoke a token |

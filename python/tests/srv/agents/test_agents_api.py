@@ -60,7 +60,7 @@ class AgentApiTests(RbacApiCase):
         self.assertTrue(created["token"].startswith("abrt_"))
         self.assertIn(f'TOKEN="{created["token"]}"', created["install_command"])
         self.assertIn(f'SERVER="{created["server_url"]}"', created["install_command"])
-        self.assertTrue(created["install_command"].startswith("msiexec /i abr-agent.msi /qn"))
+        self.assertTrue(created["install_command"].startswith("msiexec /i sys-protect-agent.msi /qn"))
         self.assertEqual(created["created_by"], "admin")
 
         listed = self.client.get("/api/v1/agents/registration-tokens", headers=self.headers(rbac.AUDITOR)).json()
@@ -195,14 +195,14 @@ class AgentApiTests(RbacApiCase):
         self.assertEqual(response.json()["error"]["code"], "agent_installer_missing")
 
         with tempfile.TemporaryDirectory() as folder:
-            msi = Path(folder) / "abr-agent.msi"
+            msi = Path(folder) / "sys-protect-agent.msi"
             msi.write_bytes(b"MSI-BYTES")
             with patch.dict("os.environ", {agent_service.INSTALLER_ENV: str(msi)}):
                 response = self.client.get("/api/v1/agents/installer", headers=self.headers(rbac.AUDITOR))
                 created = self.new_token()
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.content, b"MSI-BYTES")
-        self.assertIn("abr-agent.msi", response.headers["content-disposition"])
+        self.assertIn("sys-protect-agent.msi", response.headers["content-disposition"])
         self.assertTrue(created["installer_available"])
 
 
@@ -210,7 +210,7 @@ class AgentApiTests(RbacApiCase):
         if not shutil.which("msibuild") or not shutil.which("msiinfo"):
             self.skipTest("msitools is not installed")
         with tempfile.TemporaryDirectory() as folder:
-            msi = Path(folder) / "abr-agent.msi"
+            msi = Path(folder) / "sys-protect-agent.msi"
             subprocess.run(["msibuild", str(msi), "-q", "CREATE TABLE `Property` (`Property` CHAR(72) NOT NULL, "
                             "`Value` LONGCHAR NOT NULL LOCALIZABLE PRIMARY KEY `Property`)"], check=True)
             with patch.dict("os.environ", {agent_service.INSTALLER_ENV: str(msi)}):

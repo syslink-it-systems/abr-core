@@ -11,6 +11,9 @@ All notable changes to this project are documented in this file.
   settings, the Proxmox VE role `AltaStorBackup` and `C:\Program Files\AltaStor` keep their names, so that existing
   installations go on working. Share accounts made under the old name are still recognized. A mail rule on the subject
   `[AltaStor]` has to be changed to `[SYS-PROTECT]`.
+- The Windows agent's installer is `sys-protect-agent.msi`, in `tools/sys-protect-agent/`; from agent 1.6.0 on the
+  program, service, folders and registry key are named SYS-PROTECT too. Installed over an older agent it replaces it, and
+  the machine stays signed up.
 
 ### Fixed
 
