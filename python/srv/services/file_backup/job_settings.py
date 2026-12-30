@@ -76,12 +76,14 @@ def backs_up_files(job: dict[str, Any] | None) -> bool:
 
 
 def _member(entry: dict[str, Any]) -> dict[str, Any]:
-    last = entry.get("last_result")
+    last, sizes = entry.get("last_result"), entry.get("sizes")
     return {
         "id": str(entry.get("id") or ""),
         "name": str(entry.get("name") or ""),
         "set_id": str(entry.get("set_id") or ""),
         "last_result": last if isinstance(last, dict) else None,
+        # The bytes of each stored backup by its name, which the catalog has nowhere else
+        "sizes": dict(sizes) if isinstance(sizes, dict) else {},
     }
 
 

@@ -86,6 +86,21 @@ log. They do not count as an administrator either, so the customer's own last on
 hash of the password as the server keeps it (`pbkdf2_sha256$ITERATIONS$SALT$KEY`, salt and key in base64). They become
 `ABR_BOOTSTRAP_ADMIN_USER` and `ABR_BOOTSTRAP_ADMIN_PASSWORD_HASH`, which count while the instance has no users.
 
+## What a customer uses, and limits
+
+Every minute an instance writes what it uses into `/var/lib/sys-protect-cloud/NAME/data/provider-usage.json`: the VMs
+and Windows computers its jobs back up (`vms`, `computers`, each counted once), the bytes its backups hold
+(`storage_bytes`), its jobs, how many of them failed in their last run (`failed`, `failed_jobs`) or ended with warnings
+(`warned`), the end of the last run and how many sessions are running (`running`). An instance writes the file itself, so
+whoever controls an instance can write other figures into it.
+
+`sys-protect-instance limits NAME --vms 10 --computers 25 --storage-bytes 2000000000000` sets the customer's limits, and
+what is left out has none. They hold at once, without a restart. Over a limit no further machine can be added to a job
+(`409 provider_limit_reached`); the backups there are go on. File backups made before 26.12.15 count towards the storage
+only from the next run of their machine, and then with the backups made from that release on.
+
+`sys-protect-instance update` restarts a running instance, which ends what runs in it: wait until `running` is 0.
+
 ## The load balancer
 
 An example for HAProxy. It has to replace `X-Forwarded-For`, keep `Host`, and let WebSockets stay open, because the

@@ -9,6 +9,10 @@ All notable changes to this project are documented in this file.
 - Active Directory domains in the inventory (`/api/v1/directories`, `doc/ActiveDirectory.md`): the server lists the
   computers of a domain, itself or through a device in its network, installs the agent on those chosen over WinRM and takes
   them into a file-backup job. A startup script installs the agent by group policy.
+- Cloud edition: an instance writes what its customer uses into a file for the provider, and takes limits for VMs,
+  Windows computers and storage from the machine (`sys-protect-instance limits`, `doc/CloudInstances.md`). Over a limit no
+  further machine can be added to a job, and the backups there are go on. `sys-protect-instance update` leaves a stopped
+  instance stopped.
 
 ### Changed
 

@@ -31,7 +31,10 @@ Usage: sys-protect-instance COMMAND
                                   portal's public key, its users sign in from there, and no first password is made.
                                   --admin-file then makes the customer's first administrator: a line with the name and one
                                   with the password's hash, as the server keeps it (pbkdf2_sha256$...)
-  update NAME --image IMAGE       Restart an instance with another image
+  update NAME --image IMAGE       Give an instance another image, and restart it if it runs
+  limits NAME [--vms N] [--computers N] [--storage-bytes N]
+                                  Set how many VMs and Windows computers the customer's jobs may back up, and how much
+                                  storage the backups may hold before no machine can be added. What is left out has no limit
   start|stop|status NAME
   list
   remove NAME                     Remove an instance. Its folders, with the key of its passwords, are set aside in
@@ -124,6 +127,7 @@ prepare() {
   existing "$1"
   install -d -m 0755 "${RUN}" "${RUN}/$1" "${RUN}/$1/mounts"
   install -d -m 0750 -g "$(account "$1")" "${RUN}/$1/broker"
+  publish_limits "$1"
   docker rm --force "$(container "$1")" >/dev/null 2>&1 || true
   # Shares of an earlier run lead through a network that went with its container.
   release "$1"
@@ -332,7 +336,36 @@ update() {
   [[ "${2:-}" == --image && -n "${3:-}" ]] || die "Usage: sys-protect-instance update NAME --image IMAGE"
   docker image inspect "$3" >/dev/null 2>&1 || die "There is no image $3 on this machine."
   put_setting "$1" IMAGE "$3"
-  systemctl restart "$(unit "$1").service"
+  # A stopped instance stays stopped and starts with the new image later.
+  if systemctl is-enabled --quiet "$(unit "$1").service"; then systemctl restart "$(unit "$1").service"; fi
+}
+
+# The instance sees this folder, and cannot write in it.
+publish_limits() {
+  local file="${ETC}/instances/$1/limits.json" folder="${RUN}/$1/broker"
+  [[ -f "${file}" && -d "${folder}" ]] || return 0
+  install -m 0640 -g "$(account "$1")" "${file}" "${folder}/limits.json.new"
+  mv "${folder}/limits.json.new" "${folder}/limits.json"
+}
+
+limits() {
+  existing "${1:-}"
+  local name="$1" key values=()
+  shift
+  while (($#)); do
+    case "$1" in
+      --vms) key=vms ;;
+      --computers) key=computers ;;
+      --storage-bytes) key=storage_bytes ;;
+      *) die "Unknown option $1." ;;
+    esac
+    [[ "${2:-}" =~ ^(0|[1-9][0-9]{0,17})$ ]] || die "$1 needs a number."
+    values+=("\"${key}\": $2")
+    shift 2
+  done
+  (IFS=,; echo "{${values[*]}}") > "${ETC}/instances/${name}/limits.json.new"
+  mv "${ETC}/instances/${name}/limits.json.new" "${ETC}/instances/${name}/limits.json"
+  publish_limits "${name}"
 }
 
 list() {
@@ -377,7 +410,7 @@ main() {
   [[ "${EUID}" -eq 0 ]] || die "Run this as root."
   case "${command}" in
     build-image) build_image "$@" ;;
-    create|update|remove|prepare|run|release) "${command}" "$@" ;;
+    create|update|limits|remove|prepare|run|release) "${command}" "$@" ;;
     serve-mounts) serve_mounts "$@" ;;
     # A stopped instance stays stopped when the machine starts again.
     start) existing "${1:-}"; systemctl enable --quiet --now "$(unit "$1").service" ;;

@@ -8,6 +8,7 @@ from typing import Any
 from zoneinfo import ZoneInfoNotFoundError
 
 from python.srv.core.mongo_db_wrapper import (
+    CATALOG_LOCK,
     HYPERVISORS,
     JOBS,
     REPOSITORIES,
@@ -18,7 +19,7 @@ from python.srv.core.time_zones import load_zone
 from python.srv.core.utils import utc_now
 from python.srv.plugins.vcenter import disk_transport
 from python.srv.plugins.vcenter.vcenter_backup import QUIESCE_FAILURE_ACTIONS
-from python.srv.services import config_backups
+from python.srv.services import config_backups, provider_usage
 from python.srv.services.inventory_backup import job_settings as inventory_backup_settings
 from python.srv.services.file_backup import job_settings as file_backup_settings
 from python.srv.services.api_errors import api_error
@@ -245,7 +246,9 @@ def normalized_job_records() -> list[dict[str, Any]]:
 
 def _persist_canonical_job(job: dict[str, Any]) -> dict[str, Any]:
     canonical = normalize_job_record(job)
-    persist_job(canonical)
+    with CATALOG_LOCK:
+        provider_usage.ensure_room(canonical)
+        persist_job(canonical)
     return canonical
 
 
