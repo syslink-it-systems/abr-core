@@ -637,6 +637,8 @@ def _store(
         removed.append(old)
     return {
         "name": name,
+        # What the repository holds now; None when it could not be listed
+        "stored": [entry for entry in names if entry not in removed] or None,
         "type": kind,
         "base": base,
         "folder": where,
@@ -781,8 +783,16 @@ def _remember_result(job_id: str, agent_id: str, result: dict[str, Any]) -> None
             "bytes": result["bytes"],
             "skipped_count": result["skipped_count"],
         }
+        backup = result["backup"]
+
+        def sizes(entry: dict[str, Any]) -> dict[str, int]:
+            known = {**entry["sizes"], backup["name"]: backup["size_bytes"]}
+            gone = set(backup.get("removed") or [])
+            held = backup.get("stored")
+            return {name: size for name, size in known.items() if name not in gone and (held is None or name in held)}
+
         settings["agents"] = [
-            {**entry, "last_result": last_result} if entry["id"] == agent_id else entry
+            {**entry, "last_result": last_result, "sizes": sizes(entry)} if entry["id"] == agent_id else entry
             for entry in job_settings.members_of(updated)
         ]
         for key in ("agent_id", "agent_name", "last_result"):

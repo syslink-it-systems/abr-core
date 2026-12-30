@@ -111,6 +111,7 @@ from .services import (
     initial_repository,
     notification_detectors,
     notification_service,
+    provider_usage,
     reference_points,
     repository_mounts,
     repository_shares,
@@ -443,6 +444,7 @@ async def lifespan(_: FastAPI):
         logger.info("Background job scheduler started.")
 
         flr_sessions.start()
+        provider_usage.start()
 
         if TLS_RUNTIME is not None:
             tls_certificate_service.register_live_tls(
@@ -488,6 +490,7 @@ async def lifespan(_: FastAPI):
 
         inventory_admin.AUTO_DISCOVER_ON_INVENTORY_ADD = False
         DATABASE_WATCH.stop()
+        provider_usage.stop()
         if CERT_RENEWAL_TASK:
             logger.debug("Stopping TLS certificate renewal check...")
             CERT_RENEWAL_TASK.cancel()
