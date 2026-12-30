@@ -98,13 +98,14 @@ hash of the password as the server keeps it (`pbkdf2_sha256$ITERATIONS$SALT$KEY`
 ## What a customer uses, and limits
 
 Every minute an instance writes what it uses into `/var/lib/sys-protect-cloud/NAME/data/provider-usage.json`: the VMs
-and Windows computers its jobs back up (`vms`, `computers`, each counted once), the bytes its backups hold
+(`vms`), workstations and servers with the agent (`workstations`, `servers`, and `computers`, the two together) and web
+servers (`websites`) its jobs back up, each counted once, the bytes its backups hold
 (`storage_bytes`), its jobs, how many of them failed in their last run (`failed`, `failed_jobs`) or ended with warnings
 (`warned`), the end of the last run and how many sessions are running (`running`). An instance writes the file itself, so
 whoever controls an instance can write other figures into it.
 
-`sys-protect-instance limits NAME --vms 10 --computers 25 --storage-bytes 2000000000000` sets the customer's limits, and
-what is left out has none. They hold at once, without a restart. Over a limit no further machine can be added to a job
+`sys-protect-instance limits NAME --vms 10 --workstations 25 --servers 5 --websites 3 --storage-bytes 2000000000000` sets
+the customer's limits, and what is left out has none. `--computers` limits workstations and servers together. They hold at once, without a restart. Over a limit no further machine can be added to a job
 (`409 provider_limit_reached`); the backups there are go on. File backups made before 26.12.15 count towards the storage
 only from the next run of their machine, and then with the backups made from that release on.
 

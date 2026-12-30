@@ -35,6 +35,9 @@ MAX_PATTERN_LENGTH = 260
 WINDOWS_PATH = re.compile(r"^[A-Za-z]:\\(?:[^<>:\"/\\|?*\x00-\x1f]+\\?)*$")
 # What a pattern may hold: a name or path with * and ?, matched as Windows matches file names
 PATTERN = re.compile(r"^[^<>\"|\x00-\x1f]+$")
+# The same of a Linux machine or web server, where a name may hold nearly everything
+POSIX_PATH = re.compile(r"^/[^\x00-\x1f]*$")
+POSIX_PATTERN = re.compile(r"^[^\x00-\x1f]+$")
 # What an edit may change on a file-backup job
 EDITABLE_FIELDS = frozenset(
     {
@@ -60,7 +63,7 @@ def settings_of(job: dict[str, Any]) -> dict[str, Any]:
 
 
 def backs_up_files(job: dict[str, Any] | None) -> bool:
-    """Whether a job has settings for Windows machines: a file-backup job, or a backup job that has machines beside
+    """Whether a job has settings for machines with the agent or web servers: a file-backup job, or a backup job that has machines beside
     its VMs, or had some."""
     if not isinstance(job, dict):
         return False
@@ -218,12 +221,34 @@ def _text_list(value: Any, field: str) -> list[str]:
     return found
 
 
+def are_posix(paths: list[str]) -> bool:
+    """Whether folders are those of a Linux machine or web server. A job has one kind: its machines share its folders."""
+    kinds = {path.startswith("/") and not path.startswith("//") for path in paths}
+    if len(kinds) > 1:
+        raise api_error(
+            422, "invalid_job", "A job backs up either folders such as C:\\Users or folders such as /home: make a job "
+            "for the Windows machines and another one for the rest",
+        )
+    return kinds == {True}
+
+
+def normalize_posix_path(path: str, code: str) -> str:
+    parts = [part for part in path.split("/") if part not in ("", ".")]
+    if len(path) > MAX_PATH_LENGTH or not POSIX_PATH.match(path) or ".." in parts:
+        raise api_error(422, code, f"{path} is not a folder: give a full path such as /home or /var/www, without ..")
+    return "/" + "/".join(parts)
+
+
 def normalize_paths(value: Any) -> list[str]:
     paths = _text_list(value, "paths")
     if not paths:
-        raise api_error(422, "invalid_job", "A file-backup job needs at least one folder to back up, such as C:\\Users")
+        raise api_error(
+            422, "invalid_job", "A file-backup job needs at least one folder to back up, such as C:\\Users or /home"
+        )
     if len(paths) > MAX_PATHS:
         raise api_error(422, "invalid_job", f"A file-backup job backs up at most {MAX_PATHS} folders")
+    if are_posix(paths):
+        return [normalize_posix_path(path, "invalid_job") for path in paths]
     normalized: list[str] = []
     for path in paths:
         path = path.replace("/", "\\")
@@ -243,19 +268,19 @@ def normalize_paths(value: Any) -> list[str]:
     return normalized
 
 
-def normalize_excludes(value: Any) -> list[str]:
+def normalize_excludes(value: Any, *, posix: bool = False) -> list[str]:
     patterns = _text_list(value, "excludes")
     if len(patterns) > MAX_EXCLUDES:
         raise api_error(422, "invalid_job", f"A file-backup job takes at most {MAX_EXCLUDES} exclusions")
     for pattern in patterns:
-        if len(pattern) > MAX_PATTERN_LENGTH or not PATTERN.match(pattern):
+        if len(pattern) > MAX_PATTERN_LENGTH or not (POSIX_PATTERN if posix else PATTERN).match(pattern):
             raise api_error(
                 422,
                 "invalid_job",
                 f"{pattern} is not an exclusion: give a name or path, with * and ? as wildcards, such as *.tmp or "
-                "C:\\Users\\*\\AppData",
+                + ("/home/*/.cache" if posix else "C:\\Users\\*\\AppData"),
             )
-    return [pattern.replace("/", "\\") for pattern in patterns]
+    return patterns if posix else [pattern.replace("/", "\\") for pattern in patterns]
 
 
 def apply_settings(
@@ -281,7 +306,7 @@ def apply_settings(
         settings["paths"] = normalize_paths(payload["paths"])
         changed = True
     if payload.get("excludes") is not None:
-        settings["excludes"] = normalize_excludes(payload["excludes"])
+        settings["excludes"] = normalize_excludes(payload["excludes"], posix=are_posix(settings.get("paths") or []))
         changed = True
     if payload.get("backup_mode") not in (None, ""):
         mode = str(payload["backup_mode"]).strip().lower()

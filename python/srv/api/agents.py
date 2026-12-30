@@ -52,9 +52,23 @@ class AgentVolumeDTO(_LenientModel):
     free_bytes: DocInt = None
 
 
+class WebsiteDTO(_LenientModel):
+    protocol: DocStr = Field(default=None, description="sftp, ftps, or ftp, which sends the password unencrypted")
+    host: DocStr = None
+    port: DocInt = None
+    username: DocStr = None
+    fingerprint: DocStr = Field(
+        default=None, description="The SHA-256 of the SSH host key or certificate this server accepts there; empty for a "
+        "certificate it checks against the public certificate authorities"
+    )
+    uses_key: bool | None = Field(default=None, description="Whether it signs in with an SSH key")
+    message: DocStr = Field(default=None, description="Why it was not reached the last time; empty when it was")
+
+
 class AgentDTO(_LenientModel):
     id: DocStr = None
-    type: DocStr = Field(default=None, description="Always windows-agent")
+    type: DocStr = Field(default=None, description="windows-agent, linux-agent or website")
+    platform: DocStr = Field(default=None, description="windows, linux or web")
     hostname: DocStr = None
     domain: DocStr = Field(default=None, description="The machine's Active Directory domain, empty for a workgroup")
     os_name: DocStr = None
@@ -79,6 +93,7 @@ class AgentDTO(_LenientModel):
     reaches_network: bool | None = Field(
         default=None, description="Whether the agent is new enough (1.5.0) for the server to reach its network through it"
     )
+    website: WebsiteDTO | None = Field(default=None, description="Of a web server: how this server reaches it")
 
 
 class AgentList(_LenientModel):
@@ -108,6 +123,9 @@ class NewRegistrationTokenDTO(RegistrationTokenDTO):
         default=None, description="SHA-256 fingerprint of the server's certificate, which the agent pins; null when unreadable"
     )
     install_command: DocStr = Field(default=None, description="The msiexec line that installs and signs up an agent")
+    linux_install_command: DocStr = Field(
+        default=None, description="The line for root's shell that fetches, installs and signs up the agent on a Linux machine"
+    )
     installer_available: bool | None = Field(default=None, description="false when the server has no agent installer to download")
 
 
@@ -127,6 +145,7 @@ class AgentRegisterRequest(_LenientModel):
     os_name: DocStr = None
     os_version: DocStr = None
     os_kind: DocStr = None
+    platform: DocStr = Field(default=None, description="linux; windows when left out")
     agent_version: DocStr = None
     volumes: DocObjectArray = None
     server_key: DocStr = Field(
@@ -160,6 +179,7 @@ class AgentHeartbeatRequest(_LenientModel):
     os_name: DocStr = None
     os_version: DocStr = None
     os_kind: DocStr = None
+    platform: DocStr = Field(default=None, description="linux; windows when left out")
     agent_version: DocStr = None
     volumes: DocObjectArray = None
     server_key: DocStr = Field(
@@ -327,6 +347,7 @@ def create_registration_token(
         "server_url": server_url,
         "thumbprint": thumbprint,
         "install_command": agent_service.install_command(server_url, created["token"], thumbprint),
+        "linux_install_command": agent_service.linux_install_command(server_url, created["token"], thumbprint),
         "installer_available": agent_service.installer_path() is not None,
     }
 
@@ -424,6 +445,12 @@ def agent_register(request: Request, payload: AgentRegisterRequest = Body(...)) 
     result = agent_service.register(payload.model_dump(), address=_client_address(request), **_reached_at(request))
     logger.info("Agent %s signed up from %s.", result["agent_id"], _client_address(request))
     return result
+
+
+@agent_router.get("/linux/sys-protect-agent.py", response_class=FileResponse)
+def linux_agent() -> FileResponse:
+    """The agent for Linux, which the install command fetches. It is a program without secrets, so it needs no session."""
+    return FileResponse(agent_service.LINUX_AGENT, media_type="text/x-python", filename="sys-protect-agent.py")
 
 
 @agent_router.post("/heartbeat", response_model=AgentHeartbeatResult, response_model_exclude_unset=True)

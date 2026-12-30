@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright © 2026 Norvitex OÜ (AltaStor.com)
 
-"""A Windows machine's file backup opened for file-level restore.
+"""The file backup of a machine or web server opened for file-level restore.
 
 The archive the agent sent is a pax tar whose members are named after the machine's paths, the drive letter first:
 C/Users/a.txt is C:\\Users\\a.txt. An incremental or differential is read with the backups it builds on, each laid over the
-ones before it (chain.py). ArchiveWorker reads their members once and answers what an FLR worker answers
+ones before it (chain.py). Those of a Linux machine or web server start with rootfs: rootfs/etc/hosts is /etc/hosts; they
+keep links, owners, rights and extended attributes. ArchiveWorker reads their members once and answers what an FLR worker answers
 (flr_worker.FlrWorker): the drives as volumes, folder pages, entries, searches, selection sizes and archives of a
 selection. A session of such a point needs neither nbdkit nor libguestfs, and opens as fast as its archive is read.
 """
@@ -41,6 +42,8 @@ from python.srv.flr.worker import (
     normalize,
     sort_key,
 )
+from python.srv.linux_agent.sys_protect_agent import ROOT as POSIX_ROOT
+from python.srv.linux_agent.sys_protect_agent import XATTR_HEADER
 from python.srv.services.flr_worker import FlrWorkerError
 
 from . import chain
@@ -67,6 +70,10 @@ class Node:
         return self._sorted
 
     @property
+    def link(self) -> str | None:
+        return self.info.linkname if self.info is not None and self.info.issym() else None
+
+    @property
     def size(self) -> int:
         return int(self.info.size) if self.info is not None and not self.folder else 0
 
@@ -83,17 +90,20 @@ class Node:
 
 def _summary(node: Node) -> dict[str, Any]:
     mtime_ns = int(node.mtime * 1_000_000_000)
-    return {
+    found = {
         "name": node.name,
-        "type": "folder" if node.folder else "file",
+        "type": "folder" if node.folder else "file" if node.link is None else "link",
         "size": node.size,
         "mode": (node.info.mode & 0o7777) if node.info is not None else 0o755,
-        "uid": 0,
-        "gid": 0,
+        "uid": node.info.uid if node.info is not None else 0,
+        "gid": node.info.gid if node.info is not None else 0,
         "mtime_ns": mtime_ns,
         "atime_ns": mtime_ns,
         "ctime_ns": mtime_ns,
     }
+    if node.link is not None:
+        found["link"] = node.link
+    return found
 
 
 def _bounded(value: Any, default: int, maximum: int, name: str) -> int:
@@ -178,7 +188,7 @@ class ArchiveWorker:
             self._take_out(name)
         for info in members:
             parts = [part for part in info.name.split("/") if part not in ("", ".", "..")]
-            if not parts or not (info.isdir() or info.isreg()):
+            if not parts or not (info.isdir() or info.isreg() or info.issym()):
                 continue
             volume = self.volumes_found.setdefault(parts[0], Node(parts[0], True))
             if len(parts) == 1:
@@ -214,6 +224,11 @@ class ArchiveWorker:
     def log_tail(self, limit: int = 4000) -> str:
         return ""
 
+    @property
+    def posix(self) -> bool:
+        """Whether it holds the files of a Linux machine or web server."""
+        return POSIX_ROOT in self.volumes_found
+
     # ---- what the session shows ------------------------------------------------------------------------------
 
     def _volume_view(self, volume_id: str, root: Node) -> dict[str, Any]:
@@ -226,7 +241,7 @@ class ArchiveWorker:
         drive = volume_id.upper() if len(volume_id) == 1 and volume_id.isalpha() else ""
         found = {
             "id": volume_id,
-            "device": f"{drive}:" if drive else volume_id,
+            "device": f"{drive}:" if drive else "/" if volume_id == POSIX_ROOT else volume_id,
             "type": "ntfs" if drive else None,
             "label": "",
             "size": None,
@@ -237,11 +252,14 @@ class ArchiveWorker:
             found["drive"] = drive
         return found
 
+    def _system(self) -> str:
+        return "linux" if self.posix else "windows"
+
     def opened(self) -> dict[str, Any]:
         """What FlrWorker.open answers: the operating system and the volumes found."""
         return {
             "kvm": None,
-            "os": [{"id": "windows", "type": "windows", "product": None, "hostname": self.point.agent_name}],
+            "os": [{"id": self._system(), "type": self._system(), "product": None, "hostname": self.point.agent_name}],
             "volumes": [self._volume_view(key, node) for key, node in sorted(self.volumes_found.items())],
         }
 
@@ -365,7 +383,7 @@ class ArchiveWorker:
     def size(self, items: list[Mapping[str, str]], **limits: Any) -> dict[str, Any]:
         started = time.monotonic()
         _bounded(limits.get("seconds"), SIZE_SECONDS, SIZE_SECONDS_MAX, "seconds")
-        files = folders = 0
+        files = folders = links = 0
         data = 0
         for _, _, node in self._selection(items):
             waiting = [node]
@@ -374,13 +392,15 @@ class ArchiveWorker:
                 if current.folder:
                     folders += 1
                     waiting.extend(current.children.values())
+                elif current.link is not None:
+                    links += 1
                 else:
                     files += 1
                     data += current.size
         return {
             "files": files,
             "folders": folders,
-            "links": 0,
+            "links": links,
             "others": 0,
             "bytes": data,
             "unreadable": 0,
@@ -409,18 +429,28 @@ class ArchiveWorker:
             info.pax_headers["mtime"] = node.info.pax_headers["mtime"]
         if node.folder:
             info.type, info.mode = tarfile.DIRTYPE, 0o755
+        elif node.link is not None:
+            info.type, info.linkname = tarfile.SYMTYPE, node.link
         else:
             info.type, info.mode, info.size = tarfile.REGTYPE, 0o644, node.size
+        if self.posix and node.info is not None:
+            source = node.info
+            info.mode, info.uid, info.gid = source.mode & 0o7777, source.uid, source.gid
+            info.uname, info.gname = source.uname, source.gname
+            info.pax_headers.update({key: value for key, value in source.pax_headers.items() if key.startswith(XATTR_HEADER)})
         return info
 
     def write(self, writer: Any, items: list[Mapping[str, str]], tally: ArchiveTally) -> None:
         """Writes the selection's members to a TarWriter, a ZipWriter or a plain tarfile.TarFile."""
         for name, node in self.walk(items):
             info = self._member(name, node)
-            if node.folder or node.info is None or node.tar is None:
+            if node.folder or node.link is not None or node.info is None or node.tar is None:
                 add = writer.addfile if isinstance(writer, tarfile.TarFile) else writer.add
-                add(info, None)
-                tally.count(info)
+                left_out = add(info, None)
+                if isinstance(left_out, str):
+                    tally.skip(name, left_out)
+                else:
+                    tally.count(info)
                 continue
             with self._lock:
                 try:

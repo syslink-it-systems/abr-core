@@ -1,7 +1,7 @@
 # SYS-PROTECT Dokumentation
 
-SYS-PROTECT sichert virtuelle Maschinen von Hyper-V, VMware und Proxmox VE sowie Dateien von Windows-Rechnern und stellt
-sie wieder her. Diese Dokumentation richtet sich an Administratoren, die SYS-PROTECT installieren und betreiben.
+SYS-PROTECT sichert virtuelle Maschinen von Hyper-V, VMware und Proxmox VE sowie Dateien von Windows-Rechnern,
+Linux-Maschinen und Webservern und stellt sie wieder her. Diese Dokumentation richtet sich an Administratoren, die SYS-PROTECT installieren und betreiben.
 
 Die Web-Konsole ist auf Englisch. Menüpunkte und Schaltflächen stehen hier deshalb so, wie sie dort heißen, zum Beispiel
 **Add repository**.
@@ -18,6 +18,7 @@ Stand: Version 26.12.3
 6. [Wiederherstellung](06-wiederherstellung.md): ganze VMs, einzelne Dateien, Windows-Rechner
 7. [Betrieb](07-betrieb.md): Updates, Sicherung des Servers selbst, Benachrichtigungen, Benutzer
 8. [Fehlerbehebung](08-fehlerbehebung.md): häufige Meldungen und was zu tun ist
+9. [Linux-Maschinen und Webserver](09-linux-und-webserver.md): Agent für Linux, Webspace über SFTP und FTP
 
 ## In sieben Schritten zum ersten Backup
 

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from python.srv.core.mongo_db_wrapper import BACKUPS, JOBS, TASKS
+from python.srv.core.mongo_db_wrapper import AGENTS, BACKUPS, JOBS, TASKS
 from python.srv.services import provider_usage
 from python.srv.services.api_errors import ApiError
 from python.srv.services.engine import job_records
@@ -34,7 +34,7 @@ class ProviderCase(unittest.TestCase):
         self.usage, self.limits = Path(folder.name) / "usage.json", Path(folder.name) / "limits.json"
         for patched in (
             patch.dict(os.environ, CLOUD),
-            patch.dict(JOBS, clear=True), patch.dict(BACKUPS, clear=True), patch.dict(TASKS, clear=True),
+            patch.dict(JOBS, clear=True), patch.dict(AGENTS, clear=True), patch.dict(BACKUPS, clear=True), patch.dict(TASKS, clear=True),
             patch.object(provider_usage, "USAGE_FILE", self.usage), patch.object(provider_usage, "LIMITS_FILE", self.limits),
         ):
             patched.start()
@@ -57,6 +57,15 @@ class UsageTests(ProviderCase):
         found = json.loads(self.usage.read_text())
         self.assertEqual((found["vms"], found["computers"], found["storage_bytes"]), (4, 2, 1000))
         self.assertEqual((found["jobs"], found["running"], found["failed"]), (6, 1, 0))
+
+    def test_workstations_servers_and_web_servers_count_apart(self) -> None:
+        AGENTS.update({
+            "pc": {"id": "pc", "os_kind": "client"}, "srv": {"id": "srv", "os_kind": "server"},
+            "lin": {"id": "lin", "os_kind": "server", "platform": "linux"}, "web": {"id": "web", "platform": "web"},
+        })
+        self.add(file_job("f", ["pc", "srv", "gone"]), file_job("g", ["lin", "web", "srv"]))
+        found = provider_usage.measure()
+        self.assertEqual([found[key] for key in ("workstations", "servers", "computers", "websites")], [1, 3, 4, 1])
 
     def test_a_job_whose_last_run_failed_is_named(self) -> None:
         self.add(vm_job("a", ["1"], last_run={"id": "r1", "session_ids": [], "error": "no", "started_at": "2026-12-01T00:00:00Z"}), vm_job("b", ["2"]))
@@ -100,6 +109,13 @@ class LimitTests(ProviderCase):
         self.refused(vm_job("b", ["3"]), "vms")
         self.save(file_job("f", ["pc1"]))
         self.refused(file_job("f", ["pc1", "pc2"]), "computers")
+
+    def test_each_kind_has_a_limit_of_its_own(self) -> None:
+        AGENTS.update({"pc": {"id": "pc", "os_kind": "client"}, "web1": {"id": "web1", "platform": "web"}, "web2": {"id": "web2", "platform": "web"}})
+        self.limits.write_text('{"workstations": 0, "servers": 5, "websites": 1}')
+        self.refused(file_job("f", ["pc"]), "workstations")
+        self.save(file_job("f", ["web1"]))
+        self.refused(file_job("f", ["web1", "web2"]), "websites")
 
     def test_a_lower_limit_leaves_what_there_is(self) -> None:
         self.save(vm_job("a", ["1", "2", "3"]))

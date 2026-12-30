@@ -59,7 +59,20 @@ class _Files(paramiko.SFTPServerInterface):
         except OSError as exc:
             return paramiko.SFTPServer.convert_errno(exc.errno)
 
-    lstat = stat
+    def lstat(self, path):
+        try:
+            return paramiko.SFTPAttributes.from_stat(os.lstat(self._path(path)))
+        except OSError as exc:
+            return paramiko.SFTPServer.convert_errno(exc.errno)
+
+    def readlink(self, path):
+        try:
+            return os.readlink(self._path(path))
+        except OSError as exc:
+            return paramiko.SFTPServer.convert_errno(exc.errno)
+
+    def symlink(self, target_path, path):
+        return self._call(os.symlink, target_path, self._path(path))
 
     def open(self, path, flags, attr):
         real = self._path(path)

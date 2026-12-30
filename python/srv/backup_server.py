@@ -54,6 +54,7 @@ from .api import audit as audit_api
 from .api import auth as auth_api
 from .api import backups as backups_api
 from .api import directories as directories_api
+from .api import websites as websites_api
 from .api import inventories as inventories_api
 from .api import inventory_backups as inventory_backups_api
 from .api import jobs as jobs_api
@@ -687,6 +688,7 @@ for domain in (
     inventories_api,
     agents_api,
     directories_api,
+    websites_api,
     jobs_api,
     inventory_backups_api,
     sessions_api,
