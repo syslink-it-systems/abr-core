@@ -49,7 +49,7 @@ from python.srv.core.mongo_db_wrapper import (
     persist_agent_token,
 )
 from python.srv.core.storage_tool import APP_ROOT, REPO_ROOT
-from python.srv.services import agent_trust, agent_tunnel
+from python.srv.services import agent_trust, agent_tunnel, website_access
 from python.srv.services.api_errors import api_error
 from python.srv.services.machine_platform import LINUX, WEB, WINDOWS, platform_of
 
@@ -326,10 +326,8 @@ def _server_key(value: Any) -> str:
 
 
 def agent_view(record: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
-    from python.srv.services import websites
-
     platform = platform_of(record)
-    online = websites.is_reached(record) if platform == WEB else _is_online(record, now or _now())
+    online = website_access.is_reached(record) if platform == WEB else _is_online(record, now or _now())
     return {
         "id": record["id"],
         "type": INVENTORY_TYPES[platform],
@@ -348,7 +346,7 @@ def agent_view(record: dict[str, Any], *, now: datetime | None = None) -> dict[s
         "follows_certificate": platform == WEB or agent_trust.follows(record),
         "connected": agent_tunnel.is_connected(record["id"]),
         "reaches_network": platform == WINDOWS and agent_tunnel.supports_channel(record),
-        **({"website": websites.view(record)} if platform == WEB else {}),
+        **({"website": website_access.view(record)} if platform == WEB else {}),
     }
 
 

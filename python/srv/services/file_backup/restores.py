@@ -30,14 +30,15 @@ from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
 
+from python.srv.core import mongo_db_wrapper as catalog
 from python.srv.core.mongo_db_wrapper import AGENTS, TASK_LOCK, TASKS, persist_task
 from python.srv.core.utils import utc_now
+from python.srv.services import website_access
 from python.srv.services.api_errors import api_error
 from python.srv.services.machine_platform import WEB, has_posix_paths, platform_of
 
-from .job_settings import WINDOWS_PATH, normalize_posix_path
-
 from . import web_worker
+from .job_settings import WINDOWS_PATH, normalize_posix_path
 
 logger = logging.getLogger(__name__)
 
@@ -341,7 +342,11 @@ def start_restore(session_id: str, user: Mapping[str, Any], payload: Mapping[str
         _RESTORES[item.id] = item
         _CHANGED.notify_all()
     if platform_of(agent) == WEB:
-        web_worker.start_restore(agent, item)
+        web_worker.start_restore(
+            agent, item, website_access.place_of(agent_id, catalog),
+            read_part=lambda offset: read_part(agent_id, item.id, offset),
+            finish=lambda report: finish(agent_id, item.id, report),
+        )
     flr_sessions.mark_delivered(session_id)
     threading.Thread(target=_follow, args=(item, hostname), name=f"file-restore-{item.id[:8]}", daemon=True).start()
     return session_records.session_to_dto(dict(TASKS.get(item.task_id) or {}), include_logs=False)

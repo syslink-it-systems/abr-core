@@ -20,18 +20,16 @@ import tarfile
 import threading
 import time
 from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from uuid import uuid4
 
 from python.srv.linux_agent.sys_protect_agent import ROOT, Archive, Download, Entry, Parts, Rules, mtime_ns, read_index
 from python.srv.services import web_files
 from python.srv.services.api_errors import ApiError
 from python.srv.services.web_files import FILE, FOLDER, LINK, Access, Item, WebError
+from python.srv.services.website_access import Place
 
 from . import orders
-
-if TYPE_CHECKING:
-    from .restores import Restore
 
 logger = logging.getLogger(__name__)
 
@@ -180,19 +178,17 @@ def _reason(exc: BaseException) -> str:
     return exc.message if isinstance(exc, ApiError) else str(exc) or type(exc).__name__
 
 
-def start_backup(agent: dict[str, Any], order: orders.Order) -> None:
+def start_backup(agent: dict[str, Any], order: orders.Order, place: Place) -> None:
     order.handed_over += 1
-    threading.Thread(target=_back_up, args=(agent, order), name=f"web-backup-{order.id[:8]}", daemon=True).start()
+    threading.Thread(target=_back_up, args=(agent, order, place), name=f"web-backup-{order.id[:8]}", daemon=True).start()
 
 
-def _back_up(agent: dict[str, Any], order: orders.Order) -> None:
-    from python.srv.services import websites
-
+def _back_up(agent: dict[str, Any], order: orders.Order, place: Place) -> None:
     agent_id = str(agent["id"])
     site = None
     parts = Parts(lambda index, data: orders.receive_part(agent_id, order.id, index, data), orders.PART_BYTES)
     try:
-        site = Site(websites.access_of(agent))
+        site = Site(place.access())
         base = None
         if order.base_sha256:
             with order.base.open("rb") as lines:
@@ -203,7 +199,7 @@ def _back_up(agent: dict[str, Any], order: orders.Order) -> None:
         parts.finish()
         report = {**archive.report(), "status": "completed", "archive_bytes": parts.size,
                   "archive_sha256": parts.digest.hexdigest()}
-        websites.note(agent_id, "")
+        place.note("")
     except ApiError as exc:
         if exc.code in ("order_cancelled", "order_not_found", "order_closed"):
             return  # the session was stopped
@@ -212,7 +208,7 @@ def _back_up(agent: dict[str, Any], order: orders.Order) -> None:
         if not isinstance(exc, (WebError, OSError, RuntimeError)):
             logger.exception("The backup of web server %s failed", agent.get("hostname"))
         if isinstance(exc, WebError):
-            websites.note(agent_id, str(exc))
+            place.note(str(exc))
         report = {"status": "failed", "message": _reason(exc)}
     finally:
         if site is not None:
@@ -229,13 +225,11 @@ def _back_up(agent: dict[str, Any], order: orders.Order) -> None:
 class _Local:
     """What the agent's Download asks its server for, answered here."""
 
-    def __init__(self, agent_id: str, restore_id: str) -> None:
-        self.agent_id, self.restore_id = agent_id, restore_id
+    def __init__(self, read_part: Callable[[int], bytes]) -> None:
+        self.read_part = read_part
 
     def post(self, _path: str, payload: dict[str, Any], *, raw: bool) -> bytes:
-        from . import restores
-
-        return restores.read_part(self.agent_id, self.restore_id, payload["offset"])
+        return self.read_part(payload["offset"])
 
 
 class Writer:
@@ -340,27 +334,27 @@ class Writer:
             self.alive()
 
 
-def start_restore(agent: dict[str, Any], item: Restore) -> None:
+def start_restore(
+    agent: dict[str, Any], item: Any, place: Place, read_part: Callable[[int], bytes], finish: Callable[[dict[str, Any]], Any],
+) -> None:
+    """item: the restores.Restore, of which read_part gives the archive from an offset on; finish takes the report."""
     item.handed_over += 1
-    threading.Thread(target=_write_back, args=(agent, item), name=f"web-restore-{item.id[:8]}", daemon=True).start()
+    threading.Thread(target=_write_back, args=(agent, item, place, read_part, finish), name=f"web-restore-{item.id[:8]}", daemon=True).start()
 
 
-def _write_back(agent: dict[str, Any], item: Restore) -> None:
-    from python.srv.services import websites
-
-    from . import restores
-
-    agent_id = str(agent["id"])
+def _write_back(
+    agent: dict[str, Any], item: Any, place: Place, read_part: Callable[[int], bytes], finish: Callable[[dict[str, Any]], Any],
+) -> None:
     site = writer = None
     try:
         # A file cut off by a broken connection cannot be sent again from here, so writing does not reconnect in between
-        site = Site(websites.access_of(agent), pauses=())
-        source = Download(_Local(agent_id, item.id), item.as_order())
+        site = Site(place.access(), pauses=())
+        source = Download(_Local(read_part), item.as_order())
         writer = Writer(site, item.target_folder, item.overwrite, source.keep_alive)
         writer.run(source)
         source.check()
         report = {**writer.report, "status": "completed"}
-        websites.note(agent_id, "")
+        place.note("")
     except ApiError as exc:
         if exc.code in ("order_cancelled", "order_not_found", "order_closed"):
             return
@@ -373,6 +367,6 @@ def _write_back(agent: dict[str, Any], item: Restore) -> None:
         if site is not None:
             site.close()
     try:
-        restores.finish(agent_id, item.id, report)
+        finish(report)
     except ApiError:
         pass

@@ -39,6 +39,7 @@ from python.srv.core.storage_tool import (
     remove_disk_tool_backup,
     save_metadata,
 )
+from python.srv.services import website_access
 from python.srv.services.api_errors import api_error
 from python.srv.services.machine_platform import WEB, WINDOWS, has_posix_paths, platform_of
 
@@ -700,7 +701,9 @@ def run_file_backup(
             storage=storage,
         )
     if platform_of(agent) == WEB:
-        web_worker.start_backup(agent, order)
+        from python.srv.core import mongo_db_wrapper as catalog
+
+        web_worker.start_backup(agent, order, website_access.place_of(str(agent["id"]), catalog))
     warnings: list[str] = []
     try:
         try:

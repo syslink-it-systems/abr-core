@@ -8,7 +8,7 @@ from __future__ import annotations
 from fastapi import Body
 from pydantic import Field
 
-from python.srv.services import websites
+from python.srv.services import agents, websites
 
 from ._routing import build_router, register
 from .agents import AgentDTO
@@ -54,16 +54,16 @@ class WebsiteFolderDTO(_LenientModel):
 
 def add_website(payload: WebsiteRequest = Body(...)) -> AgentDTO:
     """Adds a web server, after signing in to it. Its files are backed up by a file-backup job, as a machine's are."""
-    return websites.save(payload.model_dump())
+    return agents.agent_view(websites.save(payload.model_dump()))
 
 
 def change_website(website_id: str, payload: WebsiteRequest = Body(...)) -> AgentDTO:
-    return websites.save(payload.model_dump(), website_id)
+    return agents.agent_view(websites.save(payload.model_dump(), website_id))
 
 
 def check_website(website_id: str) -> AgentDTO:
     """Signs in to the web server and answers how it went; status is online when it did."""
-    return websites.check(website_id)
+    return agents.agent_view(websites.check(website_id))
 
 
 def browse_website(website_id: str, payload: WebsiteFolderRequest = Body(default_factory=WebsiteFolderRequest)) -> WebsiteFolderDTO:
