@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright © 2026 Norvitex OÜ (AltaStor.com)
 
-"""Backup agents on Windows clients and servers: the inventory source "Windows Client / Server".
+"""Backup agents on Windows and Linux machines: the inventory sources "Windows Client / Server" and "Linux".
 
-An agent is a Windows service (sys-protect-agent, built in the abr-disk-tools repository) that always opens the connection
-itself: it signs up once with a registration token an operator takes from the console, receives an agent key, and
-from then on reports in over HTTPS at the interval the server answers. The server never reaches the Windows machine
-and holds no Windows credentials.
+An agent is a service (on Windows sys-protect-agent, built in the abr-disk-tools repository, on Linux the one file
+python/srv/linux_agent/sys_protect_agent.py) that always opens the connection itself: it signs up once with a registration token an operator takes from the console, receives an agent key, and
+from then on reports in over HTTPS at the interval the server answers. The server never reaches the machine
+and holds no credentials of it.
+
+The web servers of the inventory (websites.py) are records of the same kind, without an agent or a key.
 
 The server keeps only digests of the registration tokens and agent keys. A registration token serves any number of
 installations until it expires, so one software deployment (GPO, Intune, a script) can sign up many machines. A
@@ -15,11 +17,13 @@ machine that signs up again, after a reinstall, keeps its agent record and recei
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import logging
 import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -47,13 +51,21 @@ from python.srv.core.mongo_db_wrapper import (
 from python.srv.core.storage_tool import APP_ROOT, REPO_ROOT
 from python.srv.services import agent_trust, agent_tunnel
 from python.srv.services.api_errors import api_error
+from python.srv.services.machine_platform import LINUX, WEB, WINDOWS, platform_of
 
 logger = logging.getLogger(__name__)
+
+APP_CODE = Path(__file__).resolve().parent.parent
 
 INVENTORY_TYPE = "windows-agent"
 INVENTORY_LABEL = "Windows Client / Server"
 INSTALLER_NAME = "sys-protect-agent.msi"
 INSTALLER_ENV = "ALTASTOR_AGENT_MSI_PATH"
+LINUX_INVENTORY_TYPE = "linux-agent"
+WEBSITE_INVENTORY_TYPE = "website"
+INVENTORY_TYPES = {WINDOWS: INVENTORY_TYPE, LINUX: LINUX_INVENTORY_TYPE, WEB: WEBSITE_INVENTORY_TYPE}
+LINUX_AGENT = APP_CODE / "linux_agent" / "sys_protect_agent.py"
+LINUX_AGENT_URL = "/agent/v1/linux/sys-protect-agent.py"
 
 POLL_SECONDS = 30
 # An agent that has not reported in for this long is shown offline: three missed reports.
@@ -287,6 +299,7 @@ def _machine_report(payload: dict[str, Any]) -> dict[str, Any]:
         "os_name": _text(payload.get("os_name"), "os_name"),
         "os_version": _text(payload.get("os_version"), "os_version", limit=64),
         "os_kind": _os_kind(payload.get("os_kind")),
+        "platform": _platform(payload.get("platform")),
         "agent_version": _text(payload.get("agent_version"), "agent_version", limit=64),
         "volumes": _volumes(payload.get("volumes")),
     }
@@ -299,6 +312,13 @@ def _os_kind(value: Any) -> str:
     return kind
 
 
+def _platform(value: Any) -> str:
+    platform = str(value or WINDOWS).strip().lower()
+    if platform not in (WINDOWS, LINUX):
+        raise api_error(422, "invalid_agent_report", "platform must be windows or linux.", field="platform")
+    return platform
+
+
 def _server_key(value: Any) -> str:
     """The identity key the agent holds of this server, as agents from 1.4.0 report it; empty for any other."""
     text = str(value or "").strip().upper()
@@ -306,10 +326,14 @@ def _server_key(value: Any) -> str:
 
 
 def agent_view(record: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
-    online = _is_online(record, now or _now())
+    from python.srv.services import websites
+
+    platform = platform_of(record)
+    online = websites.is_reached(record) if platform == WEB else _is_online(record, now or _now())
     return {
         "id": record["id"],
-        "type": INVENTORY_TYPE,
+        "type": INVENTORY_TYPES[platform],
+        "platform": platform,
         "hostname": record.get("hostname"),
         "domain": record.get("domain") or "",
         "os_name": record.get("os_name") or "",
@@ -321,9 +345,10 @@ def agent_view(record: dict[str, Any], *, now: datetime | None = None) -> dict[s
         "registered_at": record.get("registered_at"),
         "last_seen_at": record.get("last_seen_at"),
         "status": "online" if online else "offline",
-        "follows_certificate": agent_trust.follows(record),
+        "follows_certificate": platform == WEB or agent_trust.follows(record),
         "connected": agent_tunnel.is_connected(record["id"]),
-        "reaches_network": agent_tunnel.supports_channel(record),
+        "reaches_network": platform == WINDOWS and agent_tunnel.supports_channel(record),
+        **({"website": websites.view(record)} if platform == WEB else {}),
     }
 
 
@@ -407,7 +432,7 @@ def _registration_refused() -> Exception:
         401,
         "registration_refused",
         "The registration token is unknown or expired. Take a new one in the console: Inventory, "
-        f"{INVENTORY_LABEL}, Download agent.",
+        "Download agent.",
     )
 
 
@@ -531,3 +556,20 @@ def install_command(server_url: str, token: str, thumbprint: str | None) -> str:
     if thumbprint:
         parts.append(f'THUMBPRINT="{thumbprint}"')
     return " ".join(parts)
+
+
+def linux_install_command(server_url: str, token: str, thumbprint: str | None) -> str:
+    """The line that fetches, checks and installs the agent on a Linux machine, for root's shell. The certificate of an
+    appliance is its own, which curl does not know: the file is held against its SHA-256 instead, before it runs, and
+    the agent then accepts the server with this certificate alone."""
+    url = shlex.quote(f"{server_url}{LINUX_AGENT_URL}")
+    digest = hashlib.sha256(LINUX_AGENT.read_bytes()).hexdigest()
+    settings = f"--server {shlex.quote(server_url)} --token {shlex.quote(token)}"
+    if thumbprint:
+        settings += f" --thumbprint {shlex.quote(thumbprint.replace(':', ''))}"
+    return (
+        f"(f=$(mktemp) && trap 'rm -f $f' EXIT && "
+        f"{{ curl -fsSk -o $f {url} || wget -qO $f --no-check-certificate {url}; }} && "
+        f'echo "{digest}  $f" | sha256sum -c --quiet && '
+        f"$(command -v python3 || echo /usr/libexec/platform-python) $f install {settings})"
+    )

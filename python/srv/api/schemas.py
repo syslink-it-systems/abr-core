@@ -395,7 +395,7 @@ class JobDTO(_LenientModel):
     )
     config_backup: DocObject = Field(default=None, description="Config-backup jobs only: the repositories the configuration backup goes into, whether the password is set (it is never shown), the names of the two copies kept, and the outcome per repository of the last run")
     inventory_backup: DocObject = Field(default=None, description="Inventory-backup jobs only: the inventory, the repositories, whether the password is set (it is never shown), whether a recovery key is in use, the number of backups kept, and the outcome per repository of the last run")
-    file_backup: DocObject = Field(default=None, description="File-backup jobs, and backup jobs with Windows machines: agents, each with its last backup, the repository, the folders and exclusions, the backup mode and the number of backups kept; agent is the first of agents")
+    file_backup: DocObject = Field(default=None, description="File-backup jobs, and backup jobs with machines: agents, each with its last backup, the repository, the folders and exclusions, the backup mode and the number of backups kept; agent is the first of agents")
     backup_mode: DocStrOrNull = Field(default=None, description="Backup jobs only: full, incremental or differential")
     new_recovery_key: DocStr = Field(default=None, description="Inventory-backup jobs only, in the answer of the request that made it: the recovery key, shown this once and kept nowhere")
     replication: DocObject = Field(default=None, description="Replication jobs only: source job and VM, target environment, host, datastore, network map, replica name, run_after_source, the replica: its VM, the restore point it is at and the time of the last successful update, and run_pending with pending_trigger (what asked for the next run and since when) when a trigger arrived while a run was going")
@@ -1231,11 +1231,11 @@ FILE_BACKUP_FULL_EVERY = (
     "after how many days an incremental or differential job makes a new full backup, 1 to 3650; 0: only the first is one"
 )
 FILE_BACKUP_AGENTS = (
-    "The Windows machines to back up: the IDs of their agents, as GET /agents lists them. None are needed: a job can get "
+    "The machines and web servers to back up: the IDs of their agents, as GET /agents lists them. None are needed: a job can get "
     "its machines later"
 )
 GROUP_FILE_BACKUP = (
-    "Backup jobs only: Windows machines that the job backs up beside its VMs, through their backup agents, with its "
+    "Backup jobs only: machines and web servers that the job backs up beside its VMs, through their backup agents, with its "
     "schedule, repository and backup mode. Their files are not encrypted, also in a job that encrypts its VM backups"
 )
 LEGACY_FULL_DAYS = "Older form of the full schedule: weekdays (mon..sun) at the base schedule's time; prefer the *_full_schedule object"

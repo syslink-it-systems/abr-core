@@ -33,8 +33,11 @@ from uuid import uuid4
 from python.srv.core.mongo_db_wrapper import AGENTS, TASK_LOCK, TASKS, persist_task
 from python.srv.core.utils import utc_now
 from python.srv.services.api_errors import api_error
+from python.srv.services.machine_platform import WEB, has_posix_paths, platform_of
 
-from .job_settings import WINDOWS_PATH
+from .job_settings import WINDOWS_PATH, normalize_posix_path
+
+from . import web_worker
 
 logger = logging.getLogger(__name__)
 
@@ -225,11 +228,13 @@ def _update(task_id: str, *, status: str | None = None, result: Mapping[str, Any
         persist_task(task)
 
 
-def normalize_target_folder(value: Any) -> str | None:
+def normalize_target_folder(value: Any, *, posix: bool = False) -> str | None:
     """None for the files' own places; else a folder on one of the machine's drives, as a file backup's paths."""
     text = str(value or "").strip()
     if not text:
         return None
+    if posix:
+        return normalize_posix_path(text, "invalid_argument")
     text = text.replace("/", "\\")
     if len(text) == 2 and text[1] == ":":
         text += "\\"
@@ -251,21 +256,28 @@ def start_restore(session_id: str, user: Mapping[str, Any], payload: Mapping[str
     from .browse import ArchiveWorker
 
     items = flr_downloads.selection(payload.get("items"))
-    target_folder = normalize_target_folder(payload.get("target_folder"))
     overwrite = bool(payload.get("overwrite"))
     live = flr_sessions._live(session_id, user)
     worker = live.worker
     if not isinstance(worker, ArchiveWorker):
         raise api_error(
             422, "flr_restore_not_supported",
-            "Only the backup of a Windows machine with the agent can be restored to a machine from here; download "
-            "the files of a VM instead", session_id=session_id,
+            "Only the backup of a machine with the agent or of a web server can be restored to one from here; "
+            "download the files of a VM instead", session_id=session_id,
         )
     agent_id = str(payload.get("agent_id") or worker.point.agent_id or "")
     agent = AGENTS.get(agent_id)
     if not isinstance(agent, dict):
         raise api_error(404, "agent_not_found", f"No machine with the agent has the ID {agent_id}", agent_id=agent_id)
     hostname = str(agent.get("hostname") or agent_id)
+    posix = has_posix_paths(agent)
+    if posix != worker.posix:
+        raise api_error(
+            422, "flr_restore_not_supported",
+            f"{hostname} is another kind of machine than {worker.point.agent_name}, whose files have no place on it: "
+            "choose a machine of the same kind, or download the files", session_id=session_id,
+        )
+    target_folder = normalize_target_folder(payload.get("target_folder"), posix=posix)
 
     folder = Path(tempfile.mkdtemp(prefix="abr-file-restore-"))
     try:
@@ -328,6 +340,8 @@ def start_restore(session_id: str, user: Mapping[str, Any], payload: Mapping[str
     with _CHANGED:
         _RESTORES[item.id] = item
         _CHANGED.notify_all()
+    if platform_of(agent) == WEB:
+        web_worker.start_restore(agent, item)
     flr_sessions.mark_delivered(session_id)
     threading.Thread(target=_follow, args=(item, hostname), name=f"file-restore-{item.id[:8]}", daemon=True).start()
     return session_records.session_to_dto(dict(TASKS.get(item.task_id) or {}), include_logs=False)

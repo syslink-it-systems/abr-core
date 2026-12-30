@@ -6,11 +6,17 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- Linux machines, virtual or physical, in the inventory (`doc/LinuxAgent.md`): an agent of one file, installed with one
+  command from the console, backs up folders whole or by their changes, with links, owners, rights, access control lists and
+  capabilities, and writes files back. It needs systemd and Python 3.6 or later.
+- Web servers in the inventory (`/api/v1/websites`, `doc/WebServers.md`): the server itself backs up a web space over SFTP,
+  FTPS or FTP, with nothing installed there, and writes files back.
+- Cloud edition: limits of their own for workstations, servers and web servers.
 - Active Directory domains in the inventory (`/api/v1/directories`, `doc/ActiveDirectory.md`): the server lists the
   computers of a domain, itself or through a device in its network, installs the agent on those chosen over WinRM and takes
   them into a file-backup job. A startup script installs the agent by group policy.
 - Cloud edition: an instance writes what its customer uses into a file for the provider, and takes limits for VMs,
-  Windows computers and storage from the machine (`sys-protect-instance limits`, `doc/CloudInstances.md`). Over a limit no
+  workstations, servers, web servers and storage from the machine (`sys-protect-instance limits`, `doc/CloudInstances.md`). Over a limit no
   further machine can be added to a job, and the backups there are go on. `sys-protect-instance update` leaves a stopped
   instance stopped.
 - `sys-protect-instance create --files` brings an instance of the cloud edition over from another machine, with the key and

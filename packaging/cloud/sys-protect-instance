@@ -34,9 +34,10 @@ Usage: sys-protect-instance COMMAND
                                   --files brings an instance over from another machine, with its database: FOLDER has
                                   data/credentials.key, data/catalog-identity.json and tls/ of the instance there
   update NAME --image IMAGE       Give an instance another image, and restart it if it runs
-  limits NAME [--vms N] [--computers N] [--storage-bytes N]
-                                  Set how many VMs and Windows computers the customer's jobs may back up, and how much
-                                  storage the backups may hold before no machine can be added. What is left out has no limit
+  limits NAME [--vms N] [--workstations N] [--servers N] [--websites N] [--computers N] [--storage-bytes N]
+                                  Set how many VMs, workstations and servers with the agent, and web servers the customer's
+                                  jobs may back up, and how much storage the backups may hold before no machine can be
+                                  added. --computers limits workstations and servers together. What is left out has no limit
   start|stop|status NAME
   list
   remove NAME                     Remove an instance. Its folders, with the key of its passwords, are set aside in
@@ -368,7 +369,7 @@ limits() {
   while (($#)); do
     case "$1" in
       --vms) key=vms ;;
-      --computers) key=computers ;;
+      --computers | --workstations | --servers | --websites) key="${1#--}" ;;
       --storage-bytes) key=storage_bytes ;;
       *) die "Unknown option $1." ;;
     esac

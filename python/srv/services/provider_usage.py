@@ -20,10 +20,11 @@ from pathlib import Path
 from typing import Any
 
 from python.srv.core import edition
-from python.srv.core.mongo_db_wrapper import BACKUPS, JOBS, TASKS, catalog_records
+from python.srv.core.mongo_db_wrapper import AGENTS, BACKUPS, JOBS, TASKS, catalog_records
 from python.srv.core.utils import utc_now
 
 from .api_errors import api_error
+from .machine_platform import WEB, platform_of
 
 LOGGER = logging.getLogger(__name__)
 
@@ -31,6 +32,15 @@ USAGE_FILE = Path("/var/lib/altastor-backup/provider-usage.json")
 LIMITS_FILE = Path("/run/sys-protect/limits.json")
 INTERVAL_SECONDS = 60
 VMS, COMPUTERS, STORAGE = "vms", "computers", "storage_bytes"
+# computers is the workstations and servers together, as it was before these were told apart
+WORKSTATIONS, SERVERS, WEBSITES = "workstations", "servers", "websites"
+LIMITED = {
+    VMS: "virtual machines",
+    COMPUTERS: "computers",
+    WORKSTATIONS: "workstations",
+    SERVERS: "servers",
+    WEBSITES: "web servers",
+}
 MAX_NAMED_JOBS = 10
 ACTIVE = frozenset({"queued", "pending", "running", "stopping"})
 _STOP = threading.Event()
@@ -38,7 +48,8 @@ _THREAD: threading.Thread | None = None
 
 
 def machines(jobs: Iterable[dict[str, Any]]) -> dict[str, set[Any]]:
-    """The VMs and the Windows computers that jobs back up, each once. Copies and replicas take them from a backup job."""
+    """The VMs, the computers with the agent and the web servers that jobs back up, each once. Copies and replicas take
+    them from a backup job."""
     from .file_backup import job_settings
 
     vms: set[tuple[str, str]] = set()
@@ -48,7 +59,15 @@ def machines(jobs: Iterable[dict[str, Any]]) -> dict[str, set[Any]]:
             vms.update((str(job.get("inventory_id") or ""), str(vm_id)) for vm_id in job.get("vm_ids") or [])
         if job_settings.backs_up_files(job):
             computers.update(member["id"] for member in job_settings.members_of(job))
-    return {VMS: vms, COMPUTERS: computers}
+    found: dict[str, set[Any]] = {VMS: vms, COMPUTERS: set(), WORKSTATIONS: set(), SERVERS: set(), WEBSITES: set()}
+    for agent_id in computers:
+        record = AGENTS.get(agent_id)
+        if platform_of(record) == WEB:
+            found[WEBSITES].add(agent_id)
+            continue
+        found[COMPUTERS].add(agent_id)
+        found[WORKSTATIONS if (record or {}).get("os_kind") == "client" else SERVERS].add(agent_id)
+    return found
 
 
 def storage_bytes() -> int:
@@ -83,8 +102,7 @@ def measure() -> dict[str, Any]:
         warned += run["result"] == "warning"
     return {
         "at": utc_now(),
-        VMS: len(protected[VMS]),
-        COMPUTERS: len(protected[COMPUTERS]),
+        **{key: len(found) for key, found in protected.items()},
         STORAGE: storage_bytes(),
         "jobs": len(jobs),
         "failed": len(failed),
@@ -143,7 +161,7 @@ def limits() -> dict[str, int]:
         return {}
     if not isinstance(found, dict):
         return {}
-    return {key: found[key] for key in (VMS, COMPUTERS, STORAGE) if type(found.get(key)) is int and found[key] >= 0}
+    return {key: found[key] for key in (*LIMITED, STORAGE) if type(found.get(key)) is int and found[key] >= 0}
 
 
 def ensure_room(changed: dict[str, Any]) -> None:
@@ -154,7 +172,7 @@ def ensure_room(changed: dict[str, Any]) -> None:
     jobs = catalog_records(JOBS)
     before = machines(jobs)
     after = machines([*(job for job in jobs if job.get("id") != changed.get("id")), changed])
-    for key, what in ((VMS, "virtual machines"), (COMPUTERS, "Windows computers")):
+    for key, what in LIMITED.items():
         if len(after[key]) <= len(before[key]):
             continue
         if key in allowed and len(after[key]) > allowed[key]:

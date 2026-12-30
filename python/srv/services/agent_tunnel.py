@@ -36,6 +36,7 @@ from uuid import uuid4
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
 from python.srv.services.api_errors import ApiError, api_error
+from python.srv.services.machine_platform import WINDOWS, platform_of
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +215,8 @@ def version_tuple(text: Any) -> tuple[int, ...]:
 
 
 def supports_channel(record: dict[str, Any]) -> bool:
+    if platform_of(record) != WINDOWS:
+        return False
     return version_tuple(record.get("agent_version")) >= version_tuple(CHANNEL_AGENT_VERSION)
 
 

@@ -31,6 +31,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from python.srv.linux_agent import sys_protect_agent as posix_archive
+
 FULL = "full"
 INCREMENTAL = "incremental"
 DIFFERENTIAL = "differential"
@@ -119,7 +121,8 @@ def read_changes(tar: tarfile.TarFile, info: tarfile.TarInfo) -> tuple[list[str]
 
 def build_index(archive: Path, base: dict[str, str] | None) -> dict[str, str]:
     """What the machine held at this backup: the base's index with the archive's changes, or the archive alone for a
-    full one. Each name with "f<tab>size<tab>time", or "d<tab><tab>" for a folder."""
+    full one. Each name with "f<tab>size<tab>time", or "d<tab><tab>" for a folder and "l<tab><tab>" for a link. The time
+    of a file with POSIX rights has these behind it, and its owner, so that a change of them counts as one."""
     fresh: dict[str, str] = {}
     removed: list[str] = []
     incomplete: list[str] = []
@@ -133,6 +136,11 @@ def build_index(archive: Path, base: dict[str, str] | None) -> dict[str, str]:
                 continue
             elif info.isdir():
                 fresh[name] = "d\t\t"
+            elif info.issym():
+                fresh[name] = "l\t\t"
+            elif info.isreg() and name.startswith(f"{posix_archive.ROOT}/"):
+                mtime = info.pax_headers.get("mtime") or str(int(info.mtime))
+                fresh[name] = posix_archive.file_mark(info.size, mtime, info.mode & 0o7777, info.uid, info.gid)
             elif info.isreg():
                 fresh[name] = f"f\t{info.size}\t{info.pax_headers.get('mtime') or int(info.mtime)}"
     return _merged_index(base, fresh, removed, incomplete)

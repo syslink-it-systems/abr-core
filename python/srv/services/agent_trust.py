@@ -34,6 +34,7 @@ from python.srv.core.credential_encryption import decrypt_secret, encrypt_secret
 from python.srv.core.mongo_db_wrapper import AGENTS, catalog_records, load_system_state, persist_system_state
 from python.srv.services import tls_certificate_service
 from python.srv.services.api_errors import api_error
+from python.srv.services.machine_platform import WEB, platform_of
 
 logger = logging.getLogger(__name__)
 
@@ -169,7 +170,7 @@ def follows(record: dict[str, Any]) -> bool:
 def agents_to_update() -> list[str]:
     """The names of the agents that lose this server when its certificate changes."""
     records = catalog_records(AGENTS)
-    return sorted({str(r.get("hostname") or r["id"]) for r in records if not follows(r)}, key=str.lower)
+    return sorted({str(r.get("hostname") or r["id"]) for r in records if platform_of(r) != WEB and not follows(r)}, key=str.lower)
 
 
 def with_agent_warning(certificate: dict[str, Any]) -> dict[str, Any]:

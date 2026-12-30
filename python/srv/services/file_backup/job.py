@@ -40,8 +40,9 @@ from python.srv.core.storage_tool import (
     save_metadata,
 )
 from python.srv.services.api_errors import api_error
+from python.srv.services.machine_platform import WEB, WINDOWS, has_posix_paths, platform_of
 
-from . import chain, job_settings, orders
+from . import chain, job_settings, orders, web_worker
 from .chain import OBJECT_NAME
 from .job_settings import TASK_TYPE, WORKER_MODE, settings_of
 
@@ -98,7 +99,7 @@ def resolve_agents(job: dict[str, Any], payload: dict[str, Any]) -> list[dict[st
         raise api_error(422, "invalid_job", "agent_ids is a list of agent IDs")
     ids = list(dict.fromkeys(text for value in raw if (text := str(value or "").strip())))
     if len(ids) > job_settings.MAX_AGENTS:
-        raise api_error(422, "invalid_job", f"A job backs up at most {job_settings.MAX_AGENTS} Windows machines")
+        raise api_error(422, "invalid_job", f"A job backs up at most {job_settings.MAX_AGENTS} machines")
     known = {entry["id"]: {"id": entry["id"], "hostname": entry["name"]} for entry in job_settings.members_of(job)}
     from python.srv.core.mongo_db_wrapper import AGENTS
 
@@ -129,11 +130,29 @@ def resolve_repository(payload: dict[str, Any], *, required: bool) -> dict[str, 
 def apply_file_backup_settings(job: dict[str, Any], payload: dict[str, Any], *, creating: bool) -> bool:
     agents = resolve_agents(job, payload)
     repository = resolve_repository(payload, required=creating)
-    return job_settings.apply_settings(job, payload, agents=agents, repository=repository, creating=creating)
+    changed = job_settings.apply_settings(job, payload, agents=agents, repository=repository, creating=creating)
+    _check_machines(job)
+    return changed
+
+
+def _check_machines(job: dict[str, Any]) -> None:
+    """The machines of a job have the kind of paths that its folders are."""
+    from python.srv.core.mongo_db_wrapper import AGENTS
+
+    posix = job_settings.are_posix(settings_of(job).get("paths") or [])
+    for member in job_settings.members_of(job):
+        record = AGENTS.get(member["id"])
+        if record is not None and has_posix_paths(record) != posix:
+            raise api_error(
+                422,
+                "invalid_job",
+                f"{member['name']} is not a machine with folders such as {'/home' if posix else 'C:' + chr(92) + 'Users'}: "
+                "Windows machines need a job of their own, apart from Linux machines and web servers",
+            )
 
 
 def apply_group_settings(job: dict[str, Any], payload: dict[str, Any], *, backup_mode: str) -> bool:
-    """Take the file_backup of a request into a backup job: the Windows machines it backs up beside its VMs, and what
+    """Take the file_backup of a request into a backup job: the machines it backs up beside its VMs, and what
     of them. The repository and the backup mode are the job's. Answers whether anything changed."""
     from python.srv.core.mongo_db_wrapper import REPOSITORIES
     from python.srv.core.storage_tool import is_abr_repository
@@ -159,12 +178,13 @@ def apply_group_settings(job: dict[str, Any], payload: dict[str, Any], *, backup
     if job_settings.members_of(job):
         if not settings_of(job).get("paths"):
             job_settings.normalize_paths([])  # raises: the machines need folders
+        _check_machines(job)
         repository = REPOSITORIES.get(str(job.get("repo_id") or ""))
         if isinstance(repository, dict) and not is_abr_repository(repository):
             raise api_error(
                 422,
                 "invalid_job",
-                f"Repository {repository.get('name')} cannot hold the files of Windows machines: choose a local, SMB "
+                f"Repository {repository.get('name')} cannot hold the files of machines: choose a local, SMB "
                 "or S3 repository",
             )
     return changed
@@ -268,12 +288,12 @@ def _run_context(task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], 
     agent_id = str((task.get("parameters") or {}).get("agent_id") or task.get("resource_external_id") or "")
     member = next((entry for entry in job_settings.members_of(normalized) if entry["id"] == agent_id), None)
     if member is None:
-        raise RuntimeError(f"The Windows machine {task.get('vm_name') or agent_id} was taken out of the job")
+        raise RuntimeError(f"The machine {task.get('vm_name') or agent_id} was taken out of the job")
     agent = AGENTS.get(agent_id)
     if not isinstance(agent, dict):
         raise RuntimeError(
-            f"The Windows machine {member['name'] or agent_id} is no longer in the inventory: install the agent on it "
-            "again and add it to the job, or take it out of the job"
+            f"The machine {member['name'] or agent_id} is no longer in the inventory: add it there and to the "
+            "job again, or take it out of the job"
         )
     repository = REPOSITORIES.get(str(settings.get("repository_id") or ""))
     if not isinstance(repository, dict):
@@ -489,7 +509,7 @@ def _storage_of_run(
     from python.srv.services.agent_tunnel import version_tuple
 
     share = windows_share(repository)
-    if managed_shares.device_of(repository) is None or not share:
+    if managed_shares.device_of(repository) is None or not share or platform_of(agent) != WINDOWS:
         return None, None
     if version_tuple(agent.get("agent_version")) < version_tuple(STORAGE_AGENT_VERSION):
         return None, None
@@ -679,6 +699,8 @@ def run_file_backup(
             base_index=index,
             storage=storage,
         )
+    if platform_of(agent) == WEB:
+        web_worker.start_backup(agent, order)
     warnings: list[str] = []
     try:
         try:

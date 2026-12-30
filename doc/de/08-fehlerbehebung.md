@@ -1,6 +1,6 @@
 # 8. Fehlerbehebung
 
-[Zurück: Betrieb](07-betrieb.md) · [Inhalt](README.md)
+[Zurück: Betrieb](07-betrieb.md) · [Inhalt](README.md) · [Weiter: Linux-Maschinen und Webserver](09-linux-und-webserver.md)
 
 Die genaue Ursache steht meist im Protokoll des Laufs unter **Activity**.
 

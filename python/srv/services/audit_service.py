@@ -78,6 +78,7 @@ _PATH_TARGETS: dict[str, tuple[str, dict[str, dict[str, Any]] | None]] = {
     "role_id": ("role", None),
     "vm_id": ("vm", None),
     "agent_id": ("agent", AGENTS),
+    "website_id": ("website", AGENTS),
     "directory_id": ("directory", DIRECTORIES),
 }
 
