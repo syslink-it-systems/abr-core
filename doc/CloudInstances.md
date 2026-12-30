@@ -6,7 +6,7 @@ machine that runs the instance. The appliance is the same server without any of 
 the default.
 
 An operator makes the instances with `sys-protect-instance`, by hand or through the provider's portal, which is not part
-of this repository. Moving an instance to another machine is not automated yet.
+of this repository.
 
 ## What is different in an instance
 
@@ -68,6 +68,15 @@ Only the load balancer should reach that port.
 settings aside in `/var/lib/sys-protect-cloud/.removed`.
 An instance made with the database of an earlier one keeps that one's users and passwords. The passwords it stored for
 storage and hypervisors need the earlier instance's key too, from its `data` folder.
+
+## Bring an instance to another machine
+
+An instance is its database and a few files: `data/credentials.key`, `data/catalog-identity.json` and `tls/` in
+`/var/lib/sys-protect-cloud/NAME`. With a copy of them and a database that both machines reach,
+`sys-protect-instance create NAME --files FOLDER ...` makes the same instance on another machine, also when the first one
+is gone. Whoever has the copy and the database can read the customer's passwords, so encrypt it.
+
+**Never run an instance on two machines at once.** Both would run the customer's jobs and write into the same database.
 
 ## Sign-in from the provider's portal
 

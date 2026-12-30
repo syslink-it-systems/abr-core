@@ -13,6 +13,8 @@ All notable changes to this project are documented in this file.
   Windows computers and storage from the machine (`sys-protect-instance limits`, `doc/CloudInstances.md`). Over a limit no
   further machine can be added to a job, and the backups there are go on. `sys-protect-instance update` leaves a stopped
   instance stopped.
+- `sys-protect-instance create --files` brings an instance of the cloud edition over from another machine, with the key and
+  identity it had there (`doc/CloudInstances.md`).
 
 ### Changed
 
