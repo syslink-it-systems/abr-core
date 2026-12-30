@@ -25,12 +25,14 @@ Usage: sys-protect-instance COMMAND
   build-image PACKAGE.deb IMAGE   Build the image from a release's sys-protect-server_amd64.deb
   create NAME --image IMAGE --url https://NAME.example.com --listen ADDRESS:PORT --proxies ADDRESS[,...]
          --mongodb-uri-file FILE [--memory 2g] [--cpus 2] [--portal-key KEY]
-         [--admin-file FILE]
+         [--admin-file FILE] [--files FOLDER]
                                   Make an instance and start it. FILE holds the address of a database of its own, with
                                   an account that can use only that one; - reads it from the standard input. With the
                                   portal's public key, its users sign in from there, and no first password is made.
                                   --admin-file then makes the customer's first administrator: a line with the name and one
                                   with the password's hash, as the server keeps it (pbkdf2_sha256$...)
+                                  --files brings an instance over from another machine, with its database: FOLDER has
+                                  data/credentials.key, data/catalog-identity.json and tls/ of the instance there
   update NAME --image IMAGE       Give an instance another image, and restart it if it runs
   limits NAME [--vms N] [--computers N] [--storage-bytes N]
                                   Set how many VMs and Windows computers the customer's jobs may back up, and how much
@@ -241,7 +243,7 @@ build_image() {
 }
 
 create() {
-  local name="${1:-}" image="" url="" listen="" proxies="" uri_file="" memory=2g cpus=2 portal_key="" admin_file="" admin="" admin_hash="" uri database password folder uid gid
+  local name="${1:-}" image="" url="" listen="" proxies="" uri_file="" memory=2g cpus=2 portal_key="" admin_file="" files="" file admin="" admin_hash="" uri database password folder uid gid
   check_name "${name}"
   shift
   while (($#)); do
@@ -256,6 +258,7 @@ create() {
       --cpus) cpus="$2" ;;
       --portal-key) portal_key="$2" ;;
       --admin-file) admin_file="$2" ;;
+      --files) files="$2" ;;
       *) die "Unknown option $1." ;;
     esac
     shift 2
@@ -274,6 +277,11 @@ create() {
     [[ "${admin}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || die "The administrator's name may have Latin letters, digits, '.', '_' and '-'."
     [[ "${admin_hash}" =~ ^pbkdf2_sha256\$[0-9]{1,8}\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+$ ]] || die "--admin-file has no pbkdf2_sha256 hash."
   fi
+  if [[ -n "${files}" ]]; then
+    for file in data/credentials.key data/catalog-identity.json; do
+      [[ -f "${files}/${file}" && ! -L "${files}/${file}" ]] || die "--files has no ${file}, and without it the instance does not know its database."
+    done
+  fi
   [[ ! -e "${ETC}/instances/${name}" ]] || die "Instance ${name} exists already."
   [[ ! -e "${DATA}/${name}" ]] || die "${DATA}/${name} is left of an earlier instance. Move it away first."
   ! grep -rqsx "LISTEN=${listen//./\\.}" "${ETC}/instances" || die "Another instance listens on ${listen}."
@@ -290,6 +298,11 @@ create() {
   install -d -m 0700 "${ETC}" "${ETC}/instances" "${ETC}/instances/${name}"
   install -d -m 0755 "${DATA}" "${folder}" "${ETC}/public"
   install -d -m 0750 -o "${uid}" -g "${gid}" "${folder}/data" "${folder}/cache" "${folder}/log" "${folder}/tls" "${folder}/tmp"
+  if [[ -n "${files}" ]]; then
+    for file in data/credentials.key data/catalog-identity.json tls/server.crt tls/server.key tls/server.crt.agents.json; do
+      [[ ! -f "${files}/${file}" ]] || install -m 0600 -o "${uid}" -g "${gid}" "${files}/${file}" "${folder}/${file}"
+    done
+  fi
   printf 'root:x:0:0:root:/root:/usr/sbin/nologin\naltastor-backup:x:%s:%s::/var/lib/altastor-backup:/usr/sbin/nologin\n' \
     "${uid}" "${gid}" > "${folder}/passwd"
   chmod 0644 "${folder}/passwd"
