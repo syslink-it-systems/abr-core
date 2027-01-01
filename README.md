@@ -1,5 +1,8 @@
 # SYS-PROTECT Backup & Replication - Core
 
+> **Moved:** SYS-PROTECT is developed and released in
+> [sys-protect-appliance](https://github.com/syslink-it-systems/sys-protect-appliance), this code in its folder `abr-core`.
+
 The Python core of SYS-PROTECT Backup & Replication: the BackupServer API and the
 `abr` command-line client.
 
